@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.1
+
+- Bind Codex subagent reconciliation to verified native maintenance storage for fleets with tracked Syncwheel metadata.
+
 ## 0.25.0
 
 - Reconcile the Codex user subagent concurrency limit from a registered fleet, with reviewed previews, version-checked writes, and explicit recovery of uncertain writes.

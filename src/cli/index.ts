@@ -1,7 +1,7 @@
 import { codexResolutionPath, reconcileCodexConcurrency, recoverCodexConcurrency } from "../adapters/codex-user-config.js";
 import { withCodexConfigRpc } from "../adapters/codex-native-rpc.js";
 import { mutationOperationIdSchema } from "../mutation/protocol.js";
-import { withMaintenanceStorageContext, activateMaintenanceStorage, assertMaintenanceLease, maintenanceStorage } from "../model/maintenance-storage.js";
+import { withMaintenanceStorageContext, activateMaintenanceStorage, assertMaintenanceLease, maintenanceStorage, workspaceStorageRoot } from "../model/maintenance-storage.js";
 import { applyOpenClawKeyMigration, applyOpenClawKeyRepair, planOpenClawKeyMigration, planOpenClawKeyRepair, type OpenClawRehomeSource } from "../lifecycle/openclaw-key-migration.js";
 import { inspectOpenClawTopicOwnership } from "../lifecycle/openclaw-topic-ownership.js";
 import { createHash } from "node:crypto";
@@ -171,7 +171,7 @@ program
         await assertNoSymlinkPath(path);
         rollback = JSON.parse(await readFile(path, "utf8"));
       } else {
-        const declaration = join(scope.root, "config", "codex-user-settings.json");
+        const declaration = join(workspaceStorageRoot(scope.root), "config", "codex-user-settings.json");
         await assertNoSymlinkPath(declaration);
         desired = z.object({ maxConcurrentSubagents: z.number().int().positive() })
           .strict().parse(JSON.parse(await readFile(declaration, "utf8"))).maxConcurrentSubagents;
@@ -5663,8 +5663,8 @@ program.hook("preAction", async (_command, actionCommand) => {
   const options = actionCommand.optsWithGlobals() as GlobalMutationOptions;
   if (options.maintenanceSource || options.maintenanceRevision) {
     if (!options.maintenanceSource || !options.maintenanceRevision || !options.fleet
-        || !new Set(["install", "pin", "plan", "status", "mutation recover", "mutation finalize", "mutation recover-runtime"]).has(commandPath(actionCommand))) {
-      throw new Error("Native maintenance requires --fleet, --maintenance-source and --maintenance-revision on install/pin/plan/status.");
+        || !new Set(["install", "pin", "plan", "status", "codex-subagents", "mutation recover", "mutation finalize", "mutation recover-runtime"]).has(commandPath(actionCommand))) {
+      throw new Error("Native maintenance requires --fleet, --maintenance-source and --maintenance-revision on a supported maintenance command.");
     }
     await activateMaintenanceStorage({ fleet: options.fleet, source: options.maintenanceSource, revision: options.maintenanceRevision,
       recoveryOperation: commandPath(actionCommand).startsWith("mutation ") ? actionCommand.args[0] : undefined });

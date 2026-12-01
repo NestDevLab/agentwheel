@@ -323,6 +323,54 @@ describe("CLI verb redesign", () => {
     expect(await readFile(skillPath, "utf8")).toContain("# sibling-v1");
   });
 
+  it("uses verified native storage for a Codex concurrency handoff without changing fleet source", async () => {
+    const owner = await tempRoot(), source = await tempRoot(), bin = await tempRoot();
+    await Promise.all([".agentwheel", ".syncwheel", "config"].map(path => mkdir(join(owner, path))));
+    const declaration = "config/codex-user-settings.json";
+    await writeFile(join(owner, declaration), '{"maxConcurrentSubagents":8}');
+    await writeFile(join(owner, ".syncwheel/manifest.json"), "{}");
+    await writeFile(join(owner, ".agentwheel/config.json"), JSON.stringify({
+      schemaVersion: 4, fleetId: "codex-maintenance",
+      packages: [{ name: "fixture", source: owner, driver: "local", adapter: "codex", mode: "pinned" }],
+      mutationPolicy: { reason: "required", journal: "required", revisioning: { mode: "commit-after-verify",
+        allowNoCommitOverride: false, reasonInCommit: "full", provider: { kind: "git", id: "git", protocolVersion: 1 } } },
+    }));
+    await git(owner, ["init", "-b", "main"]);
+    await git(owner, ["config", "user.name", "Fixture"]);
+    await git(owner, ["config", "user.email", "fixture@example.invalid"]);
+    await git(owner, ["add", "."]);
+    await git(owner, ["commit", "-qm", "Fixture fleet"]);
+    const revision = (await execFileAsync("git", ["-C", owner, "rev-parse", "HEAD"])).stdout.trim();
+    const beforeIndex = await readFile(join(owner, ".git/index"));
+    await git(source, ["clone", "--no-hardlinks", owner, "."]);
+    await git(source, ["config", "user.name", "Fixture"]);
+    await git(source, ["config", "user.email", "fixture@example.invalid"]);
+    await runCli(["fleet", "register", "codex-maintenance", "--root", owner, "--required-package", "fixture"]);
+    const configPath = join(cliHome, ".codex/config.toml");
+    const shim = join(bin, "codex");
+    await writeFile(shim, `#!${process.execPath}
+const readline = require("node:readline");
+readline.createInterface({input: process.stdin}).on("line", line => {
+  const {id, method} = JSON.parse(line);
+  if (method === "config/batchWrite") process.exit(89);
+  if (id) console.log(JSON.stringify({id, result: method === "config/read" ? {
+    layers: [{ name: {type:"user", file:${JSON.stringify(configPath)}}, version:"fixture",
+      config:{ agents:{ max_concurrent_threads_per_session:8 } } }]
+  } : {}}));
+});
+`);
+    await chmod(shim, 0o700);
+    const opts = { cwd: owner, env: { PATH: `${bin}:${process.env.PATH}` } };
+    const scope = ["codex-subagents", "--fleet", "codex-maintenance"];
+    const binding = ["--maintenance-source", source, "--maintenance-revision", revision];
+    const plan = JSON.parse((await runCli([...binding, ...scope], opts)).stdout);
+    const apply = [...scope, "--apply", "--plan-digest", plan.digest, "--reason", "Verify handoff"];
+    await expect(runCli(apply, opts)).rejects.toMatchObject({ stderr: expect.stringContaining("refuses a tracked .syncwheel/manifest.json") });
+    expect(JSON.parse((await runCli([...binding, ...apply], opts)).stdout).applied).toBe(false);
+    expect((await execFileAsync("git", ["-C", owner, "rev-parse", "HEAD"])).stdout.trim()).toBe(revision);
+    expect(await readFile(join(owner, ".git/index"))).toEqual(beforeIndex);
+  }, 30_000);
+
   // This fixture runs multiple real CLI invocations and disposable Git checkouts.
   it.each([false, true, "foreign" as const])("focuses native maintenance plan/install on a pinned rule without updating sibling skills (coOwned=%s)", async (coOwned) => {
     const owner = await tempRoot(), source = await tempRoot(), runtime = await tempRoot();

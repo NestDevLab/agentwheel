@@ -28,6 +28,9 @@ For a verified standalone operation, run
 `agentwheel codex-subagents --fleet example --rollback <operation-id>` to
 preview restoration, then apply the returned digest with a reason. Rollback
 stops if the user configuration revision has changed since that operation.
-If the write has an uncertain outcome, retain its intent receipt under the
-Agentwheel mutation state directory and inspect the actual configuration.
-Subsequent apply operations for that fleet stop on an unresolved intent.
+For an uncertain write, preview `--recover <operation-id>` as the original
+fleet. Apply the returned digest with a reason to record an outcome without
+writing Codex configuration. Recovery waits for the original native process
+to exit and only resolves an exact match for the old or intended full
+configuration. If the file matches neither, keep the intent for investigation.
+The lock and unresolved-intent check are shared by all fleets for this user.

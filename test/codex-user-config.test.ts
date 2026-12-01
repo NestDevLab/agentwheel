@@ -1,8 +1,10 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { codexConcurrencyKey, reconcileCodexConcurrency } from "../src/adapters/codex-user-config.js";
+import { codexConcurrencyKey, reconcileCodexConcurrency, recoverCodexConcurrency } from "../src/adapters/codex-user-config.js";
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -42,7 +44,7 @@ it("previews, writes exactly one native key with CAS, and restores the missing k
   expect(preview.plan).toMatchObject({ previous: null, desired: 8, version: "before" });
   expect(call).toHaveBeenCalledTimes(1);
   await expect(readFile(receiptPath)).rejects.toMatchObject({ code: "ENOENT" });
-  const result = await reconcileCodexConcurrency({ ...options, apply: { digest: preview.digest, reason: "Test", receiptPath } });
+  const result = await reconcileCodexConcurrency({ ...options, apply: { digest: preview.digest, reason: "Test", pid: process.pid, receiptPath } });
   expect(result.applied).toBe(true);
   expect(call).toHaveBeenCalledWith("config/batchWrite", {
     edits: [{ keyPath: codexConcurrencyKey, value: 8, mergeStrategy: "replace" }],
@@ -51,7 +53,7 @@ it("previews, writes exactly one native key with CAS, and restores the missing k
   const rollback = JSON.parse(await readFile(receiptPath.replace(/\.json$/, ".verified.json"), "utf8"));
   const restore = await reconcileCodexConcurrency({ call, destination, owner, rollback });
   await reconcileCodexConcurrency({ call, destination, owner, rollback, apply: {
-    digest: restore.digest, reason: "Restore", receiptPath: receiptPath + ".rollback",
+    digest: restore.digest, reason: "Restore", pid: process.pid, receiptPath: receiptPath + ".rollback",
   } });
   expect(config).toEqual(initial);
 });
@@ -62,7 +64,7 @@ it("refuses drift before issuing a write or creating a receipt", async () => {
   const preview = await reconcileCodexConcurrency(options);
   setVersion("changed");
   await expect(reconcileCodexConcurrency({ ...options, apply: {
-    digest: preview.digest, reason: "Test", receiptPath,
+    digest: preview.digest, reason: "Test", pid: process.pid, receiptPath,
   } })).rejects.toThrow("changed since preview");
   expect(call.mock.calls.every(([method]) => method === "config/read")).toBe(true);
   await expect(readFile(receiptPath)).rejects.toMatchObject({ code: "ENOENT" });
@@ -72,7 +74,8 @@ it("rejects a rollback when the current key was updated by another writer", asyn
   const { destination, owner, call, config } = await fixture();
   config.agents.max_concurrent_threads_per_session = 6;
   await expect(reconcileCodexConcurrency({ call, destination, owner, rollback: {
-    destination, owner, version: "before", previous: null, desired: 8, reason: "Test", verifiedVersion: "before",
+    destination, owner, version: "before", previous: null, desired: 8, reason: "Test",
+    verifiedVersion: "before", outcome: "applied", beforeHash: "a".repeat(64), expectedHash: "b".repeat(64), pid: process.pid,
   } })).rejects.toThrow("differs from the receipt");
   expect(call.mock.calls.every(([method]) => method === "config/read")).toBe(true);
 });
@@ -96,8 +99,36 @@ it("retains intent without issuing a verified receipt when the native write outc
     return simulate(method, params);
   });
   await expect(reconcileCodexConcurrency({ ...options, apply: {
-    digest: preview.digest, reason: "Test", receiptPath,
+    digest: preview.digest, reason: "Test", pid: process.pid, receiptPath,
   } })).rejects.toThrow("transport interrupted");
   expect(JSON.parse(await readFile(receiptPath, "utf8"))).toMatchObject({ desired: 8, version: "before" });
   await expect(readFile(receiptPath.replace(/\.json$/, ".verified.json"))).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+
+it.each([false, true])("recovers a stopped native process with or without a committed write (%s)", async (applied) => {
+  const { destination, owner, receiptPath, call } = await fixture();
+  const options = { call, destination, owner, desired: 8 };
+  const child = spawn(process.execPath, ["-e", ""]);
+  const pid = child.pid!;
+  await once(child, "close");
+  const preview = await reconcileCodexConcurrency(options);
+  const simulate = call.getMockImplementation()!;
+  call.mockImplementation(async (method, params) => {
+    if (method === "config/batchWrite") {
+      if (applied) await simulate(method, params);
+      throw new Error("transport interrupted");
+    }
+    return simulate(method, params);
+  });
+  await expect(reconcileCodexConcurrency({ ...options, apply: {
+    digest: preview.digest, reason: "Test", pid, receiptPath,
+  } })).rejects.toThrow("transport interrupted");
+  const intent = JSON.parse(await readFile(receiptPath, "utf8"));
+  const recovery = { call, destination, owner, receiptPath, intent };
+  const plan = await recoverCodexConcurrency(recovery);
+  expect(plan.outcome).toBe(applied ? "applied" : "not-applied");
+  await recoverCodexConcurrency({ ...recovery, digest: plan.digest });
+  expect(JSON.parse(await readFile(receiptPath.replace(/\.json$/, ".verified.json"), "utf8")).outcome).toBe(plan.outcome);
+  expect(call.mock.calls.filter(([method]) => method === "config/batchWrite")).toHaveLength(1);
 });

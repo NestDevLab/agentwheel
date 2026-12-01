@@ -2,9 +2,10 @@ import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 
 export async function withCodexConfigRpc<T>(
-  use: (call: (method: string, params: object) => Promise<unknown>) => Promise<T>,
+  use: (call: (method: string, params: object) => Promise<unknown>, pid: number) => Promise<T>,
 ): Promise<T> {
   const child = spawn("codex", ["app-server"], { stdio: ["pipe", "pipe", "ignore"] });
+  const closed = new Promise<void>(resolve => child.once("close", () => resolve()));
   const reader = createInterface({ input: child.stdout });
   let failure: Error | undefined;
   child.on("error", (error) => { failure = error; reader.close(); });
@@ -33,10 +34,13 @@ export async function withCodexConfigRpc<T>(
   try {
     await call("initialize", { clientInfo: { name: "agentwheel", version: "1" } });
     child.stdin.write('{"method":"initialized"}\n');
-    return await use(call);
+    if (!child.pid) throw new Error("Codex did not start.");
+    return await use(call, child.pid);
   } finally {
     reader.close();
     child.stdin.end();
     child.kill();
+    const terminate = setTimeout(() => child.kill("SIGKILL"), 2000);
+    try { await closed; } finally { clearTimeout(terminate); }
   }
 }

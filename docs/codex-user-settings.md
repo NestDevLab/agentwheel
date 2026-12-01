@@ -34,3 +34,11 @@ writing Codex configuration. Recovery waits for the original native process
 to exit and only resolves an exact match for the old or intended full
 configuration. If the file matches neither, keep the intent for investigation.
 The lock and unresolved-intent check are shared by all fleets for this user.
+
+For a registered fleet with tracked Syncwheel metadata and a native Git
+revision policy, use the [verified maintenance source binding](native-maintenance.md).
+Supply both global options `--maintenance-source` and
+`--maintenance-revision` on preview, apply or recovery. The declaration is
+read from that verified checkout, while runtime receipts and locking remain
+with the registered fleet and the Codex destination. The unbound native Git
+provider continues to refuse a tracked Syncwheel manifest.

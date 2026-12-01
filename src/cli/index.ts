@@ -1,7 +1,8 @@
+import { runProcess } from "../mutation/process.js";
 import { codexResolutionPath, reconcileCodexConcurrency, recoverCodexConcurrency } from "../adapters/codex-user-config.js";
 import { withCodexConfigRpc } from "../adapters/codex-native-rpc.js";
 import { mutationOperationIdSchema } from "../mutation/protocol.js";
-import { withMaintenanceStorageContext, activateMaintenanceStorage, assertMaintenanceLease, maintenanceStorage } from "../model/maintenance-storage.js";
+import { withMaintenanceStorageContext, activateMaintenanceStorage, assertMaintenanceLease, maintenanceStorage, workspaceStorageRoot } from "../model/maintenance-storage.js";
 import { applyOpenClawKeyMigration, applyOpenClawKeyRepair, planOpenClawKeyMigration, planOpenClawKeyRepair, type OpenClawRehomeSource } from "../lifecycle/openclaw-key-migration.js";
 import { inspectOpenClawTopicOwnership } from "../lifecycle/openclaw-topic-ownership.js";
 import { createHash } from "node:crypto";
@@ -171,13 +172,27 @@ program
         await assertNoSymlinkPath(path);
         rollback = JSON.parse(await readFile(path, "utf8"));
       } else {
-        const declaration = join(scope.root, "config", "codex-user-settings.json");
+        const declarationPath = "config/codex-user-settings.json";
+        const declaration = join(workspaceStorageRoot(scope.root), declarationPath);
         await assertNoSymlinkPath(declaration);
+        const binding = maintenanceStorage();
+        let data: Buffer;
+        if (binding) {
+          const blob = await runProcess("git", ["-C", binding.sourceRoot, "cat-file", "blob",
+            `${binding.sourceRevision}:${declarationPath}`], { allowExitCodes: [0, 128], includeFailureOutput: false });
+          if (blob.exitCode !== 0) throw new Error("Codex declaration is absent from the reviewed maintenance revision.");
+          data = blob.stdout;
+          if (!(await readFile(declaration)).equals(data)) {
+            throw new Error("Codex declaration differs from the reviewed maintenance revision.");
+          }
+        } else {
+          data = await readFile(declaration);
+        }
         desired = z.object({ maxConcurrentSubagents: z.number().int().positive() })
-          .strict().parse(JSON.parse(await readFile(declaration, "utf8"))).maxConcurrentSubagents;
+          .strict().parse(JSON.parse(data.toString("utf8"))).maxConcurrentSubagents;
       }
       const outcome = await withCodexConfigRpc((call, pid) => reconcileCodexConcurrency({
-        call, destination, desired, rollback, owner: scope.root,
+        call, destination, desired, rollback, owner: scope.root, sourceRevision: maintenanceStorage()?.sourceRevision,
         apply: options.apply ? { digest: options.planDigest, reason, pid,
           receiptPath: join(receiptRoot, `${activeMutation!.operationId}.json`) } : undefined,
       }));
@@ -5663,8 +5678,8 @@ program.hook("preAction", async (_command, actionCommand) => {
   const options = actionCommand.optsWithGlobals() as GlobalMutationOptions;
   if (options.maintenanceSource || options.maintenanceRevision) {
     if (!options.maintenanceSource || !options.maintenanceRevision || !options.fleet
-        || !new Set(["install", "pin", "plan", "status", "mutation recover", "mutation finalize", "mutation recover-runtime"]).has(commandPath(actionCommand))) {
-      throw new Error("Native maintenance requires --fleet, --maintenance-source and --maintenance-revision on install/pin/plan/status.");
+        || !new Set(["install", "pin", "plan", "status", "codex-subagents", "mutation recover", "mutation finalize", "mutation recover-runtime"]).has(commandPath(actionCommand))) {
+      throw new Error("Native maintenance requires --fleet, --maintenance-source and --maintenance-revision on a supported maintenance command.");
     }
     await activateMaintenanceStorage({ fleet: options.fleet, source: options.maintenanceSource, revision: options.maintenanceRevision,
       recoveryOperation: commandPath(actionCommand).startsWith("mutation ") ? actionCommand.args[0] : undefined });

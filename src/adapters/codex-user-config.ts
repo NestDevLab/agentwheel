@@ -9,6 +9,7 @@ const concurrency = z.number().int().positive().nullable();
 const planSchema = z.object({
   destination: z.string(),
   owner: z.string(),
+  sourceRevision: z.string().regex(/^[a-f0-9]{40}$/).optional(),
   version: z.string(),
   previous: concurrency,
   desired: concurrency,
@@ -113,6 +114,7 @@ export async function reconcileCodexConcurrency(options: {
   call: NativeCall;
   destination: string;
   owner: string;
+  sourceRevision?: string;
   desired?: number;
   rollback?: unknown;
   apply?: { digest: string; reason: string; receiptPath: string; pid: number };
@@ -134,7 +136,7 @@ export async function reconcileCodexConcurrency(options: {
   } else {
     desired = concurrency.unwrap().parse(options.desired);
   }
-  const plan = planSchema.parse({ destination, owner, version: before.version, previous, desired });
+  const plan = planSchema.parse({ destination, owner, sourceRevision: options.sourceRevision, version: before.version, previous, desired });
   const digest = codexConfigPlanDigest(plan);
   if (!apply) return { plan, digest };
   if (apply.digest !== digest) throw new Error("Codex configuration or requested value changed since preview.");

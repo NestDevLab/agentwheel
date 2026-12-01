@@ -323,6 +323,7 @@ describe("CLI verb redesign", () => {
     expect(await readFile(skillPath, "utf8")).toContain("# sibling-v1");
   });
 
+  // This fixture runs multiple real CLI invocations and disposable Git checkouts.
   it.each([false, true, "foreign" as const])("focuses native maintenance plan/install on a pinned rule without updating sibling skills (coOwned=%s)", async (coOwned) => {
     const owner = await tempRoot(), source = await tempRoot(), runtime = await tempRoot();
     const pack = await tempRoot();
@@ -424,7 +425,7 @@ describe("CLI verb redesign", () => {
     expect(await readFile(configPath)).toEqual(beforeConfig);
     await expect(runCli([...binding, "plan", "--fleet", "focused-maintenance", "--agent", "runtime", "--artifact", "rules/focus.md"])).rejects.toMatchObject({ stderr: expect.stringContaining("requires a configured package") });
     await expect(runCli([...binding, "plan", ...scope, "--select", "skills/sibling"])).rejects.toMatchObject({ stderr: expect.stringContaining("cannot be combined") });
-  });
+  }, 30_000);
 
   it("installs a new source into every detected runtime with --all-detected", async () => {
     const root = await tempRoot();

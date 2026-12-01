@@ -12,11 +12,12 @@ afterEach(async () => {
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), "agentwheel-codex-config-"));
   roots.push(root);
+  const owner = join(root, "fleet");
   const destination = join(root, "config.toml");
   const receiptPath = join(root, "receipt.json");
   const config = {
     model: "fixture",
-    agents: { max_threads: 7, max_concurrent_threads_per_session: undefined as number | undefined },
+    agents: { max_depth: 2, max_concurrent_threads_per_session: undefined as number | undefined },
     mcp_servers: { existing: { command: "fixture" } },
   };
   delete config.agents.max_concurrent_threads_per_session;
@@ -30,13 +31,13 @@ async function fixture() {
     else config.agents.max_concurrent_threads_per_session = edits[0].value;
     version = "after";
   });
-  return { destination, receiptPath, config, call, setVersion: (value: string) => { version = value; } };
+  return { destination, owner, receiptPath, config, call, setVersion: (value: string) => { version = value; } };
 }
 
 it("previews, writes exactly one native key with CAS, and restores the missing key from the receipt", async () => {
-  const { destination, receiptPath, config, call } = await fixture();
+  const { destination, owner, receiptPath, config, call } = await fixture();
   const initial = structuredClone(config);
-  const options = { call, destination, desired: 8 };
+  const options = { call, destination, owner, desired: 8 };
   const preview = await reconcileCodexConcurrency(options);
   expect(preview.plan).toMatchObject({ previous: null, desired: 8, version: "before" });
   expect(call).toHaveBeenCalledTimes(1);
@@ -47,17 +48,17 @@ it("previews, writes exactly one native key with CAS, and restores the missing k
     edits: [{ keyPath: codexConcurrencyKey, value: 8, mergeStrategy: "replace" }],
     filePath: destination, expectedVersion: "before", reloadUserConfig: false,
   });
-  const rollback = JSON.parse(await readFile(receiptPath, "utf8"));
-  const restore = await reconcileCodexConcurrency({ call, destination, rollback });
-  await reconcileCodexConcurrency({ call, destination, rollback, apply: {
+  const rollback = JSON.parse(await readFile(receiptPath.replace(/\.json$/, ".verified.json"), "utf8"));
+  const restore = await reconcileCodexConcurrency({ call, destination, owner, rollback });
+  await reconcileCodexConcurrency({ call, destination, owner, rollback, apply: {
     digest: restore.digest, reason: "Restore", receiptPath: receiptPath + ".rollback",
   } });
   expect(config).toEqual(initial);
 });
 
 it("refuses drift before issuing a write or creating a receipt", async () => {
-  const { destination, receiptPath, call, setVersion } = await fixture();
-  const options = { call, destination, desired: 8 };
+  const { destination, owner, receiptPath, call, setVersion } = await fixture();
+  const options = { call, destination, owner, desired: 8 };
   const preview = await reconcileCodexConcurrency(options);
   setVersion("changed");
   await expect(reconcileCodexConcurrency({ ...options, apply: {
@@ -68,10 +69,35 @@ it("refuses drift before issuing a write or creating a receipt", async () => {
 });
 
 it("rejects a rollback when the current key was updated by another writer", async () => {
-  const { destination, call, config } = await fixture();
+  const { destination, owner, call, config } = await fixture();
   config.agents.max_concurrent_threads_per_session = 6;
-  await expect(reconcileCodexConcurrency({ call, destination, rollback: {
-    destination, version: "before", previous: null, desired: 8, reason: "Test",
+  await expect(reconcileCodexConcurrency({ call, destination, owner, rollback: {
+    destination, owner, version: "before", previous: null, desired: 8, reason: "Test", verifiedVersion: "before",
   } })).rejects.toThrow("differs from the receipt");
   expect(call.mock.calls.every(([method]) => method === "config/read")).toBe(true);
+});
+
+
+it("refuses the native legacy alias before writing a competing key", async () => {
+  const { destination, owner, call, config } = await fixture();
+  Object.assign(config.agents, { max_threads: 7 });
+  await expect(reconcileCodexConcurrency({ call, destination, owner, desired: 8 }))
+    .rejects.toThrow("legacy agents.max_threads alias");
+  expect(call.mock.calls.every(([method]) => method === "config/read")).toBe(true);
+});
+
+it("retains intent without issuing a verified receipt when the native write outcome is uncertain", async () => {
+  const { destination, owner, receiptPath, call } = await fixture();
+  const options = { call, destination, owner, desired: 8 };
+  const preview = await reconcileCodexConcurrency(options);
+  const simulate = call.getMockImplementation()!;
+  call.mockImplementation(async (method, params) => {
+    if (method === "config/batchWrite") throw new Error("transport interrupted");
+    return simulate(method, params);
+  });
+  await expect(reconcileCodexConcurrency({ ...options, apply: {
+    digest: preview.digest, reason: "Test", receiptPath,
+  } })).rejects.toThrow("transport interrupted");
+  expect(JSON.parse(await readFile(receiptPath, "utf8"))).toMatchObject({ desired: 8, version: "before" });
+  await expect(readFile(receiptPath.replace(/\.json$/, ".verified.json"))).rejects.toMatchObject({ code: "ENOENT" });
 });

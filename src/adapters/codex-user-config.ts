@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { open } from "node:fs/promises";
+import { dirname } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 
@@ -7,6 +8,7 @@ export const codexConcurrencyKey = "agents.max_concurrent_threads_per_session";
 const concurrency = z.number().int().positive().nullable();
 const planSchema = z.object({
   destination: z.string(),
+  owner: z.string(),
   version: z.string(),
   previous: concurrency,
   desired: concurrency,
@@ -31,40 +33,56 @@ function codexConfigPlanDigest(plan: Plan) {
   return createHash("sha256").update(JSON.stringify(planSchema.parse(plan))).digest("hex");
 }
 
+async function durableReceipt(path: string, value: object) {
+  const receipt = await open(path, "wx", 0o600);
+  try {
+    await receipt.writeFile(JSON.stringify(value) + "\n");
+    await receipt.sync();
+  } finally {
+    await receipt.close();
+  }
+  const directory = await open(dirname(path), "r");
+  try {
+    await directory.sync();
+  } finally {
+    await directory.close();
+  }
+}
+
 // The caller must hold the owning configuration operation and supply its native RPC.
 export async function reconcileCodexConcurrency(options: {
   call: NativeCall;
   destination: string;
+  owner: string;
   desired?: number;
   rollback?: unknown;
   apply?: { digest: string; reason: string; receiptPath: string };
 }) {
-  const { call, destination, apply } = options;
+  const { call, destination, owner, apply } = options;
   const before = await readUserLayer(call, destination);
+  if (Object.hasOwn(before.config.agents ?? {}, "max_threads")) {
+    throw new Error("Codex already declares the legacy agents.max_threads alias; remove it from this scope through its owner before reconciling.");
+  }
   const previous = concurrency.parse(before.config.agents?.max_concurrent_threads_per_session ?? null);
   let desired: number | null;
   if (options.rollback !== undefined) {
-    const receipt = planSchema.extend({ reason: z.string() }).parse(options.rollback);
-    if (receipt.destination !== destination || receipt.desired !== previous) {
+    const receipt = planSchema.extend({ reason: z.string(), verifiedVersion: z.string() }).parse(options.rollback);
+    if (receipt.destination !== destination || receipt.owner !== owner || receipt.desired !== previous
+        || receipt.verifiedVersion !== before.version) {
       throw new Error("Codex rollback destination or current value differs from the receipt.");
     }
     desired = receipt.previous;
   } else {
     desired = concurrency.unwrap().parse(options.desired);
   }
-  const plan = planSchema.parse({ destination, version: before.version, previous, desired });
+  const plan = planSchema.parse({ destination, owner, version: before.version, previous, desired });
   const digest = codexConfigPlanDigest(plan);
   if (!apply) return { plan, digest };
   if (apply.digest !== digest) throw new Error("Codex configuration or requested value changed since preview.");
   if (!apply.reason.trim()) throw new Error("A reason is required to apply Codex settings.");
   if (previous === desired) return { plan, digest, applied: false };
-  const receipt = await open(apply.receiptPath, "wx", 0o600);
-  try {
-    await receipt.writeFile(JSON.stringify({ ...plan, reason: apply.reason }) + "\n");
-    await receipt.sync();
-  } finally {
-    await receipt.close();
-  }
+  const intent = { ...plan, reason: apply.reason };
+  await durableReceipt(apply.receiptPath, intent);
   await call("config/batchWrite", {
     edits: [{ keyPath: codexConcurrencyKey, value: desired, mergeStrategy: "replace" }],
     filePath: destination,
@@ -79,5 +97,7 @@ export async function reconcileCodexConcurrency(options: {
   if (!isDeepStrictEqual(after.config, expected)) {
     throw new Error(`Codex configuration verification failed; inspect ${apply.receiptPath}.`);
   }
-  return { plan, digest, applied: true, version: after.version, receipt: apply.receiptPath };
+  const verifiedReceipt = apply.receiptPath.replace(/\.json$/u, "") + ".verified.json";
+  await durableReceipt(verifiedReceipt, { ...intent, verifiedVersion: after.version });
+  return { plan, digest, applied: true, version: after.version, receipt: verifiedReceipt };
 }

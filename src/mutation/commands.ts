@@ -17,6 +17,7 @@ export type CommandGovernanceMode =
 // Adding a CLI action without classifying it makes the preAction hook fail closed.
 export const commandGovernance = {
   init: "governed-always",
+  "codex-subagents": "governed-apply",
   "fleet register": "governed-always",
   "fleet list": "read-only",
   "fleet show": "read-only",

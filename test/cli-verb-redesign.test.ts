@@ -369,6 +369,16 @@ readline.createInterface({input: process.stdin}).on("line", line => {
     expect(JSON.parse((await runCli([...binding, ...apply], opts)).stdout).applied).toBe(false);
     expect((await execFileAsync("git", ["-C", owner, "rev-parse", "HEAD"])).stdout.trim()).toBe(revision);
     expect(await readFile(join(owner, ".git/index"))).toEqual(beforeIndex);
+
+    await git(source, ["rm", declaration]);
+    await writeFile(join(source, ".gitignore"), declaration + "\n");
+    await git(source, ["add", ".gitignore"]);
+    await git(source, ["commit", "-qm", "Fixture without a tracked declaration"]);
+    await mkdir(join(source, "config"), { recursive: true });
+    await writeFile(join(source, declaration), '{"maxConcurrentSubagents":8}');
+    const ignoredRevision = (await execFileAsync("git", ["-C", source, "rev-parse", "HEAD"])).stdout.trim();
+    await expect(runCli(["--maintenance-source", source, "--maintenance-revision", ignoredRevision, ...scope], opts))
+      .rejects.toMatchObject({ stderr: expect.stringContaining("absent from the reviewed maintenance revision") });
   }, 30_000);
 
   // This fixture runs multiple real CLI invocations and disposable Git checkouts.

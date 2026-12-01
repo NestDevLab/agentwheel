@@ -1,3 +1,4 @@
+import { runProcess } from "../mutation/process.js";
 import { codexResolutionPath, reconcileCodexConcurrency, recoverCodexConcurrency } from "../adapters/codex-user-config.js";
 import { withCodexConfigRpc } from "../adapters/codex-native-rpc.js";
 import { mutationOperationIdSchema } from "../mutation/protocol.js";
@@ -171,13 +172,27 @@ program
         await assertNoSymlinkPath(path);
         rollback = JSON.parse(await readFile(path, "utf8"));
       } else {
-        const declaration = join(workspaceStorageRoot(scope.root), "config", "codex-user-settings.json");
+        const declarationPath = "config/codex-user-settings.json";
+        const declaration = join(workspaceStorageRoot(scope.root), declarationPath);
         await assertNoSymlinkPath(declaration);
+        const binding = maintenanceStorage();
+        let data: Buffer;
+        if (binding) {
+          const blob = await runProcess("git", ["-C", binding.sourceRoot, "cat-file", "blob",
+            `${binding.sourceRevision}:${declarationPath}`], { allowExitCodes: [0, 128], includeFailureOutput: false });
+          if (blob.exitCode !== 0) throw new Error("Codex declaration is absent from the reviewed maintenance revision.");
+          data = blob.stdout;
+          if (!(await readFile(declaration)).equals(data)) {
+            throw new Error("Codex declaration differs from the reviewed maintenance revision.");
+          }
+        } else {
+          data = await readFile(declaration);
+        }
         desired = z.object({ maxConcurrentSubagents: z.number().int().positive() })
-          .strict().parse(JSON.parse(await readFile(declaration, "utf8"))).maxConcurrentSubagents;
+          .strict().parse(JSON.parse(data.toString("utf8"))).maxConcurrentSubagents;
       }
       const outcome = await withCodexConfigRpc((call, pid) => reconcileCodexConcurrency({
-        call, destination, desired, rollback, owner: scope.root,
+        call, destination, desired, rollback, owner: scope.root, sourceRevision: maintenanceStorage()?.sourceRevision,
         apply: options.apply ? { digest: options.planDigest, reason, pid,
           receiptPath: join(receiptRoot, `${activeMutation!.operationId}.json`) } : undefined,
       }));

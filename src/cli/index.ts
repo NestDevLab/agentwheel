@@ -1,9 +1,12 @@
+import { codexResolutionPath, reconcileCodexConcurrency, recoverCodexConcurrency } from "../adapters/codex-user-config.js";
+import { withCodexConfigRpc } from "../adapters/codex-native-rpc.js";
+import { mutationOperationIdSchema } from "../mutation/protocol.js";
 import { withMaintenanceStorageContext, activateMaintenanceStorage, assertMaintenanceLease, maintenanceStorage } from "../model/maintenance-storage.js";
 import { applyOpenClawKeyMigration, applyOpenClawKeyRepair, planOpenClawKeyMigration, planOpenClawKeyRepair, type OpenClawRehomeSource } from "../lifecycle/openclaw-key-migration.js";
 import { inspectOpenClawTopicOwnership } from "../lifecycle/openclaw-topic-ownership.js";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { assertNoSymlinkPath } from "../install/transaction.js";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -82,7 +85,7 @@ import { listRegisteredFleets, registerFleet, resolveWorkspaceOwnershipScope, re
 import { applyFleetNormalization, planFleetNormalization, recoverFleetNormalization, type FleetNormalizationSource } from "../lifecycle/fleet-normalize.js";
 import { declareMutationPath } from "../mutation/declarations.js";
 import { GovernedMutation, checkMutationProvider, mutationPolicyForWorkspace, recoverMutationRuntime, resumeMutation } from "../mutation/coordinator.js";
-import { listMutationReceipts, readMutationReceipt, type MutationReceipt } from "../mutation/receipts.js";
+import { acquireMutationLock, listMutationReceipts, readMutationReceipt, type MutationReceipt } from "../mutation/receipts.js";
 import { isGovernedCommand, requiresCleanMutationPreflight } from "../mutation/commands.js";
 
 const CLI_VERSION = resolveCliVersion();
@@ -111,6 +114,78 @@ Core flow:
   $ agentwheel plan
   $ agentwheel install
 `);
+
+program
+  .command("codex-subagents")
+  .description("preview or reconcile the registered fleet's Codex user concurrency limit")
+  .requiredOption("--fleet <id>", "owning fleet with a config/codex-user-settings.json declaration")
+  .option("--apply", "apply the reviewed preview")
+  .option("--plan-digest <sha256>", "digest returned by preview")
+  .option("--rollback <operation-id>", "preview restoration from a verified operation")
+  .option("--recover <operation-id>", "classify an unresolved write without editing Codex")
+  .action(async (options, command) => {
+    if (options.rollback && options.recover) throw new Error("Choose either --rollback or --recover.");
+    const scope = await resolveWorkspaceScope({ fleet: options.fleet });
+    const destination = join(homedir(), ".codex", "config.toml");
+    // All fleets for this user share the destination, lock, and recovery history.
+    const receiptRoot = join(homedir(), ".agentwheel", "codex-subagents");
+    await assertNoSymlinkPath(destination);
+    await assertNoSymlinkPath(receiptRoot);
+    const reason = command.optsWithGlobals().reason?.trim();
+    if (options.apply && (!activeMutation || !reason || !/^[a-f0-9]{64}$/.test(options.planDigest ?? ""))) {
+      throw new Error("Apply requires an active fleet mutation policy, a reviewed --plan-digest and --reason.");
+    }
+    const lock = options.apply
+      ? await acquireMutationLock(destination, activeMutation!.operationId, receiptRoot)
+      : undefined;
+    try {
+      if (options.recover) {
+        const id = mutationOperationIdSchema.parse(options.recover);
+        const receiptPath = join(receiptRoot, `${id}.json`);
+        await assertNoSymlinkPath(receiptPath);
+        if (await pathExists(codexResolutionPath(receiptPath))) {
+          throw new Error("This Codex operation already has a resolved outcome.");
+        }
+        const intent = JSON.parse(await readFile(receiptPath, "utf8"));
+        const outcome = await withCodexConfigRpc(call => recoverCodexConcurrency({
+          call, destination, owner: scope.root, intent, receiptPath,
+          digest: options.apply ? options.planDigest : undefined,
+        }));
+        console.log(JSON.stringify(outcome, null, 2));
+        return;
+      }
+      if (options.apply) {
+        // Acquiring the destination lock created this directory even on the first apply.
+        for (const name of (await readdir(receiptRoot)).filter(entry => entry.endsWith(".json") && !entry.endsWith(".verified.json"))) {
+          const intent = join(receiptRoot, name);
+          if (!await pathExists(codexResolutionPath(intent))) {
+            throw new Error(`Prior Codex settings outcome is unresolved: ${intent}`);
+          }
+        }
+      }
+      let rollback: unknown;
+      let desired: number | undefined;
+      if (options.rollback) {
+        const id = mutationOperationIdSchema.parse(options.rollback);
+        const path = codexResolutionPath(join(receiptRoot, `${id}.json`));
+        await assertNoSymlinkPath(path);
+        rollback = JSON.parse(await readFile(path, "utf8"));
+      } else {
+        const declaration = join(scope.root, "config", "codex-user-settings.json");
+        await assertNoSymlinkPath(declaration);
+        desired = z.object({ maxConcurrentSubagents: z.number().int().positive() })
+          .strict().parse(JSON.parse(await readFile(declaration, "utf8"))).maxConcurrentSubagents;
+      }
+      const outcome = await withCodexConfigRpc((call, pid) => reconcileCodexConcurrency({
+        call, destination, desired, rollback, owner: scope.root,
+        apply: options.apply ? { digest: options.planDigest, reason, pid,
+          receiptPath: join(receiptRoot, `${activeMutation!.operationId}.json`) } : undefined,
+      }));
+      console.log(JSON.stringify(outcome, null, 2));
+    } finally {
+      await lock?.release();
+    }
+  });
 
 program
   .command("init")
@@ -5641,6 +5716,10 @@ async function governedCommandContext(command: Command, options: GlobalMutationO
   const path = commandPath(command);
   if (path === "fleet register") {
     return { workspaceRoot: homedir(), anticipatedPaths: [globalWorkspaceConfigPath()] };
+  }
+  if (path === "codex-subagents") {
+    const scope = await resolveWorkspaceScope({ fleet: options.fleet });
+    return { workspaceRoot: scope.root, anticipatedPaths: [], requireCleanWorkingTree: true };
   }
   if (path === "fleet normalize") {
     const destinationFleet = String(command.args[0] ?? "");

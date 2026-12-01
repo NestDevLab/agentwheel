@@ -1,6 +1,6 @@
 {
   "name": "agentwheel",
-  "version": "0.24.1",
+  "version": "0.25.0",
   "description": "Weave skills, rules, and instructions across every AI agent.",
   "type": "module",
   "license": "MIT",

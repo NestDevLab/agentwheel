@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.25.0
+
+- Reconcile the Codex user subagent concurrency limit from a registered fleet, with reviewed previews, version-checked writes, and explicit recovery of uncertain writes.
+- Run the isolated native maintenance qualification against the built Agentwheel CLI in CI.
+
 ## 0.24.1
 
 - Add focused configured-artifact install and plan commands that preserve sibling artifacts and existing same-workspace co-owners, including recorded versioned claims.

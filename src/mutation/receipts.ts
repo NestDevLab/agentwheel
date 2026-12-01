@@ -208,8 +208,7 @@ export async function listMutationReceipts(): Promise<MutationReceipt[]> {
   return receipts.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
-export async function acquireMutationLock(repositoryRoot: string, operationId: string): Promise<MutationLock> {
-  const root = mutationStateRoot();
+export async function acquireMutationLock(repositoryRoot: string, operationId: string, root = mutationStateRoot()): Promise<MutationLock> {
   const digest = createHash("sha256").update(resolve(repositoryRoot)).digest("hex");
   const lockPath = join(root, "locks", `${digest}.lock`);
   await mkdir(join(root, "locks"), { recursive: true, mode: 0o700 });

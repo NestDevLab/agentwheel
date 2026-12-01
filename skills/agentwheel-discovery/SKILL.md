@@ -5,7 +5,7 @@ allowed-tools: [Bash]
 license: MIT
 metadata:
   author: NestDevLab
-  version: "0.24.1"
+  version: "0.25.0"
 ---
 
 # Agentwheel Discovery

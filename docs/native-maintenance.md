@@ -49,6 +49,20 @@ source storage. It never changes the registered repository's refs,
 index, configuration or hooks as part of this storage binding. Runtime installs
 still require their ordinary plan, drift, ownership and verification checks.
 
+## Qualify a candidate CLI
+
+On Linux, build the candidate with `pnpm build`, then run the isolated smoke
+fixture with Git, Python 3 and `strace` available:
+
+```sh
+python3 scripts/qualify-native-agentwheel-maintenance.py \
+  --agentwheel "$PWD/dist/index.js" --receipt /tmp/native-maintenance-proof.json
+```
+
+The fixture verifies native Git revisioning, exact installed bytes, retained
+runtime ownership, an unchanged registered checkout and no Syncwheel executable
+in the traced process tree. It uses disposable state and redacts process arguments.
+
 Do not disable hooks or relax another repository's provider. Deliver and review
 the source first, preserve rollback pins, and verify installed bytes and actual
 subprocesses independently before declaring a maintenance rollout complete.

@@ -41,6 +41,13 @@ jobs:
       - name: Build
         run: pnpm build
 
+      - name: Qualify native maintenance with an isolated fleet
+        run: |
+          command -v strace >/dev/null || sudo apt-get install -y strace
+          python3 scripts/qualify-native-agentwheel-maintenance.py \
+            --agentwheel "$PWD/dist/index.js" \
+            --receipt "${{ runner.temp }}/native-maintenance-proof.json"
+
       - name: Real isolated local-run-as service install
         run: sudo env GITHUB_ACTIONS=true PATH="$PATH" python3 scripts/run-as-smoke.py --isolated-ci --cli "$PWD/dist/index.js" --node "$(command -v node)"
 

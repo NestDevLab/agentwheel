@@ -50,6 +50,10 @@ async function fixture() {
   await writeFile(workspaceConfigPath(canonical), JSON.stringify({ schemaVersion: 4, fleetId: "fixture",
     packages: [{ name: "core", source: "/synthetic/source", driver: "local", adapter: "codex", mode: "pinned" }],
     mutationPolicy: policy }));
+  await mkdir(join(canonical, "profiles/member/.agentwheel"), { recursive: true });
+  await writeFile(workspaceConfigPath(join(canonical, "profiles/member")), JSON.stringify({
+    schemaVersion: 1, packages: [{ name: "member", source: "/synthetic/member", driver: "local", adapter: "codex", mode: "pinned" }],
+  }));
   await writeFile(join(canonical, ".syncwheel/manifest.json"), "{}");
   await git(canonical, "add", ".");
   await git(canonical, "commit", "-qm", "base");
@@ -103,6 +107,47 @@ it("commits only in independent storage while retaining registered identity and 
   expect(await readFile(workspaceConfigPath(f.canonical))).toEqual(config);
   expect(await git(f.source, "rev-parse", "HEAD")).not.toBe(f.revision);
   expect(await readFile(join(f.root, "forbidden-hook")).catch(() => null)).toBeNull();
+});
+
+it("binds member configuration and generated locks to independent storage under the registered owner", async () => {
+  const f = await fixture();
+  const member = "profiles/member";
+  const owningMember = join(f.canonical, member);
+  const memberSource = join(f.source, member);
+  const before = await readFile(workspaceConfigPath(owningMember));
+  await withMaintenanceStorageContext(async () => {
+    await activateMaintenanceStorage({ fleet: "fixture", source: f.source, revision: f.revision, globalRoot: f.globalRoot, member });
+    expect(workspaceStorageRoot(owningMember)).toBe(memberSource);
+    expect(await resolveWorkspaceOwnershipScope(owningMember, { globalRoot: f.globalRoot }))
+      .toEqual({ root: f.canonical, fleetId: "fixture" });
+    const mutation = await GovernedMutation.begin({ workspaceRoot: owningMember, globalRoot: f.globalRoot,
+      commandName: "agentwheel pin", reason: "Pin reviewed member package", operationId: "maintenance-member-pin" });
+    const proposed = await readWorkspaceConfig(owningMember);
+    proposed.packages[0].requestedRef = "b".repeat(40);
+    await writeWorkspaceConfig(owningMember, proposed);
+    const receipt = await mutation!.complete();
+    expect(receipt.maintenanceStorage?.member).toBe(member);
+    expect(receipt.repositoryRoot).toBe(f.source);
+    expect(receipt.workspaceRoot).toBe(owningMember);
+    expect(receipt.status).toBe("succeeded");
+    await assertMaintenanceLease();
+  });
+  expect(await readFile(workspaceConfigPath(owningMember))).toEqual(before);
+  expect(await git(f.source, "diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"))
+    .toBe("profiles/member/.agentwheel/config.json");
+});
+
+it("rejects a member outside the registered worktree and changes to a bound member configuration", async () => {
+  const f = await fixture();
+  const options = { fleet: "fixture", source: f.source, revision: f.revision, globalRoot: f.globalRoot };
+  await withMaintenanceStorageContext(async () => {
+    await expect(activateMaintenanceStorage({ ...options, member: "../source" })).rejects.toThrow("canonical relative");
+    await activateMaintenanceStorage({ ...options, member: "profiles/member" });
+    const path = join(f.canonical, "profiles/member/.agentwheel/config.json");
+    const bytes = await readFile(path, "utf8");
+    await writeFile(path, `${bytes}\n`);
+    await expect(assertMaintenanceLease()).rejects.toThrow("member configuration lease changed");
+  });
 });
 
 it("rejects dirty sources and source profile/identity changes before binding", async () => {
@@ -214,27 +259,37 @@ it("rechecks source ancestry and product history after activation before mutatio
   });
 });
 
-it("recovers dirty metadata only with the original receipt and registered owner", async () => {
+it.each([undefined, "profiles/member"])("recovers dirty metadata only with the original receipt and member binding (%s)", async (member) => {
   const f = await fixture();
+  const owningWorkspace = member ? join(f.canonical, member) : f.canonical;
+  const options = { fleet: "fixture", source: f.source, revision: f.revision, globalRoot: f.globalRoot, member };
   let operationId = "";
   await withMaintenanceStorageContext(async () => {
-    await f.activate();
-    const mutation = await GovernedMutation.begin({ workspaceRoot: f.canonical, globalRoot: f.globalRoot,
+    await activateMaintenanceStorage(options);
+    const mutation = await GovernedMutation.begin({ workspaceRoot: owningWorkspace, globalRoot: f.globalRoot,
       commandName: "agentwheel pin", reason: "Recover verified package pin" });
     operationId = mutation!.operationId;
-    const config = await readWorkspaceConfig(f.canonical);
+    const config = await readWorkspaceConfig(owningWorkspace);
     config.packages[0].requestedRef = "e".repeat(40);
-    await writeWorkspaceConfig(f.canonical, config);
+    await writeWorkspaceConfig(owningWorkspace, config);
     await mutation!.fail(new Error("Interrupted after successful handler"));
     await updateMutationReceipt(await readMutationReceipt(operationId), { status: "handler-succeeded" });
   });
   await withMaintenanceStorageContext(async () => {
-    await expect(f.activate()).rejects.toThrow("must be clean");
-    await activateMaintenanceStorage({ fleet: "fixture", source: f.source, revision: f.revision,
-      globalRoot: f.globalRoot, recoveryOperation: operationId });
+    await expect(activateMaintenanceStorage(options)).rejects.toThrow("must be clean");
+    const recovery = { ...options, recoveryOperation: operationId };
+    if (member) {
+      await expect(activateMaintenanceStorage({ ...recovery, member: undefined })).rejects.toThrow("outside configuration/lock storage");
+      const foreign = join(f.source, ".agentwheel/locks/foreign.graph-lock.json");
+      await mkdir(join(f.source, ".agentwheel/locks"));
+      await writeFile(foreign, "{}");
+      await expect(activateMaintenanceStorage(recovery)).rejects.toThrow("outside configuration/lock storage");
+      await rm(foreign);
+    }
+    await activateMaintenanceStorage(recovery);
     const recovered = await resumeMutation(operationId, "recover");
     expect(recovered.status).toBe("succeeded");
-    expect(recovered.workspaceRoot).toBe(f.canonical);
+    expect(recovered.workspaceRoot).toBe(owningWorkspace);
     expect(recovered.repositoryRoot).toBe(f.source);
   });
   expect(await git(f.source, "status", "--porcelain")).toBe("");

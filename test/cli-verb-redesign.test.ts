@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { chmod, mkdtemp, mkdir, readFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, mkdir, readFile, readdir, readlink, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
@@ -483,6 +483,71 @@ readline.createInterface({input: process.stdin}).on("line", line => {
     expect(await readFile(configPath)).toEqual(beforeConfig);
     await expect(runCli([...binding, "plan", "--fleet", "focused-maintenance", "--agent", "runtime", "--artifact", "rules/focus.md"])).rejects.toMatchObject({ stderr: expect.stringContaining("requires a configured package") });
     await expect(runCli([...binding, "plan", ...scope, "--select", "skills/sibling"])).rejects.toMatchObject({ stderr: expect.stringContaining("cannot be combined") });
+  }, 30_000);
+
+  it("updates one member instruction block locally under its existing manifest key", async () => {
+    const owner = await tempRoot(), source = await tempRoot(), runtime = await tempRoot();
+    const pack = await tempRoot(), instructions = join(pack, "instructions");
+    const member = "profiles/member";
+    const memberRoot = join(owner, member);
+    const manifestKey = `openclaw.user.${"a".repeat(64)}`;
+    const content = join(instructions, "guide.md");
+    const workspace = join(runtime, "workspace");
+    const dest = join(workspace, "AGENTS.md");
+    const adapterConfig = join(owner, "adapter.json");
+    await writeFile(adapterConfig, JSON.stringify({ name: "openclaw", displayName: "Fixture OpenClaw",
+      targets: { instructions: { user: { enabled: true, root: "target", dest: ".openclaw/workspace/AGENTS.md", mode: "managed-block" } } } }));
+    await mkdir(instructions);
+    await writeFile(content, "Original guidance.\n");
+    await writeFile(join(pack, "openpack.json"), JSON.stringify({ schemaVersion: 2, name: "fixture/member",
+      version: "1.0.0", provides: [{ type: "instructions", path: "instructions/guide.md" }] }));
+    await mkdir(workspace);
+    await mkdir(join(runtime, ".openclaw"));
+    await symlink(workspace, join(runtime, ".openclaw/workspace"));
+    await mkdir(join(memberRoot, ".agentwheel"), { recursive: true });
+    const selections = [{ name: "member", source: pack, adapter: "openclaw", driver: "local", mode: "pinned",
+      select: ["instructions/guide.md"] }];
+    await writeFile(join(memberRoot, ".agentwheel/config.json"), JSON.stringify({ schemaVersion: 1, packages: selections,
+      agents: { runtime: { adapter: "openclaw", root: runtime, transport: "local", installationType: "user", stateKey: manifestKey, adapterConfig } } }));
+    await mkdir(join(owner, ".agentwheel"));
+    const rootConfig = join(owner, ".agentwheel/config.json");
+    await writeFile(rootConfig, JSON.stringify({ schemaVersion: 4, fleetId: "member-maintenance", packages: selections }));
+    await git(owner, ["init", "-b", "main"]);
+    await git(owner, ["config", "user.name", "Fixture"]);
+    await git(owner, ["config", "user.email", "fixture@example.invalid"]);
+    await git(owner, ["add", "."]); await git(owner, ["commit", "-qm", "fixture base"]);
+    await runCli(["fleet", "register", "member-maintenance", "--root", owner, "--required-package", "member"]);
+    await runCli(["install", "member", "--local", "--agent", "runtime"], { cwd: memberRoot });
+    const before = await readFile(dest, "utf8");
+    const untouched = "\n<!-- BEGIN other guidance -->\nKeep these bytes.\n<!-- END other guidance -->\n";
+    await writeFile(dest, before + untouched);
+    const keyPath = join(runtime, ".agentwheel", `${manifestKey}.install-manifest.json`);
+    const oldManifest = JSON.parse(await readFile(keyPath, "utf8"));
+
+    await git(source, ["clone", "--no-hardlinks", owner, "."]);
+    await git(source, ["config", "user.name", "Fixture"]);
+    await git(source, ["config", "user.email", "fixture@example.invalid"]);
+    const config = JSON.parse(await readFile(rootConfig, "utf8"));
+    config.mutationPolicy = { reason: "required", journal: "required", revisioning: { mode: "commit-after-verify",
+      allowNoCommitOverride: false, reasonInCommit: "full", provider: { kind: "git", id: "git", protocolVersion: 1 } } };
+    await writeFile(join(source, ".agentwheel/config.json"), JSON.stringify(config));
+    await git(source, ["add", "."]); await git(source, ["commit", "-qm", "reviewed maintenance source"]);
+    const { stdout } = await execFileAsync("git", ["-C", source, "rev-parse", "HEAD"]);
+    const binding = ["--maintenance-source", source, "--maintenance-revision", stdout.trim(), "--maintenance-member", member,
+      "--reason", "Update the reviewed instruction"];
+    const scope = ["install", "member", "--fleet", "member-maintenance", "--agent", "runtime", "--artifact", "instructions/guide.md", "--json", "--recover-legacy-state"];
+    await writeFile(content, "Original guidance.\nNew rule.\n");
+    const preview = JSON.parse((await runCli([...binding, ...scope, "--dry-run"])).stdout);
+    expect(preview.targets[0].summary).toMatchObject({ update: 1, remove: 0, conflict: 0, drift: 0 });
+    await runCli([...binding, ...scope]);
+    expect(await readFile(dest, "utf8")).toContain("New rule.\n");
+    expect((await readFile(dest, "utf8")).endsWith(untouched)).toBe(true);
+    expect(await readlink(join(runtime, ".openclaw/workspace"))).toBe(workspace);
+    const landed = JSON.parse(await readFile(keyPath, "utf8"));
+    expect(landed.entries[0].workspaceOwner).toBe(oldManifest.entries[0].workspaceOwner);
+    expect(landed.stateKey).toBe(oldManifest.stateKey);
+    const post = JSON.parse((await runCli([...binding, ...scope, "--dry-run"])).stdout);
+    expect(post.targets[0].summary).toMatchObject({ update: 0, skip: 1, remove: 0, conflict: 0, drift: 0 });
   }, 30_000);
 
   it("installs a new source into every detected runtime with --all-detected", async () => {

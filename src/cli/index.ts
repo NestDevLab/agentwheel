@@ -108,6 +108,7 @@ program
   .option("--no-commit", "apply under an audited policy override without creating a revision")
   .option("--maintenance-source <path>", "independent Git configuration/lock checkout for registered-fleet maintenance")
   .option("--maintenance-revision <sha>", "exact reviewed source revision for native maintenance")
+  .option("--maintenance-member <path>", "relative workspace path inside the registered fleet")
   .addHelpText("after", `
 
 Core flow:
@@ -5315,6 +5316,7 @@ async function workspaceRootFromOptions(options: RuntimeScopeOptions): Promise<s
 }
 
 async function workspaceContextRootFromOptions(options: RuntimeScopeOptions): Promise<string> {
+  if (maintenanceStorage()?.member) return (await resolveCliWorkspaceScope(options)).root;
   if (options.targetRoot && !hasWorkspaceSelector(options)) {
     return (await resolveCliWorkspaceScope(options)).root;
   }
@@ -5330,6 +5332,14 @@ async function workspaceContextRootFromOptions(options: RuntimeScopeOptions): Pr
 }
 
 async function resolveCliWorkspaceScope(options: RuntimeScopeOptions): Promise<{ root: string; fleetId?: string }> {
+  const binding = maintenanceStorage();
+  if (binding?.member) {
+    if (options.fleet !== binding.fleetId || options.local || options.user || (options.targetRoot && !options.workspaceTargetDerived)) {
+      throw new Error("Native maintenance member requires its registered fleet scope.");
+    }
+    // Preserve the member's original target-state namespace; Fleet ownership is resolved by containment.
+    return { root: join(binding.workspaceRoot, binding.member) };
+  }
   const derivedUserScope = isDerivedUserWorkspaceScope(options);
   if (options.targetRoot && !hasWorkspaceSelector(options) && !derivedUserScope) {
     const root = normalizeTargetRoot(options.targetRoot);
@@ -5662,6 +5672,7 @@ interface GovernedCommandContext {
 interface GlobalMutationOptions extends RuntimeScopeOptions {
   maintenanceSource?: string;
   maintenanceRevision?: string;
+  maintenanceMember?: string;
   reason?: string;
   operationId?: string;
   commit?: boolean;
@@ -5676,14 +5687,16 @@ let activeMutation: GovernedMutation | undefined;
 
 program.hook("preAction", async (_command, actionCommand) => {
   const options = actionCommand.optsWithGlobals() as GlobalMutationOptions;
-  if (options.maintenanceSource || options.maintenanceRevision) {
+  if (options.maintenanceSource || options.maintenanceRevision || options.maintenanceMember) {
     if (!options.maintenanceSource || !options.maintenanceRevision || !options.fleet
         || !new Set(["install", "pin", "plan", "status", "codex-subagents", "mutation recover", "mutation finalize", "mutation recover-runtime"]).has(commandPath(actionCommand))) {
       throw new Error("Native maintenance requires --fleet, --maintenance-source and --maintenance-revision on a supported maintenance command.");
     }
     await activateMaintenanceStorage({ fleet: options.fleet, source: options.maintenanceSource, revision: options.maintenanceRevision,
+      member: options.maintenanceMember,
       recoveryOperation: commandPath(actionCommand).startsWith("mutation ") ? actionCommand.args[0] : undefined });
-    const maintenanceConfig = await readWorkspaceConfig(maintenanceStorage()!.workspaceRoot);
+    const binding = maintenanceStorage()!;
+    const maintenanceConfig = await readWorkspaceConfig(join(binding.workspaceRoot, binding.member ?? ""));
     const profile = options.profile && maintenanceConfig.profiles?.[options.profile];
     if (profile && isCompositeWorkspaceProfile(profile)) {
       throw new Error("Native maintenance requires one owning workspace; qualify composite members separately.");

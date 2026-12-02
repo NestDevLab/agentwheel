@@ -71,6 +71,8 @@ const mutationReceiptBaseSchema = z.object({
     sourceRevision: z.string().regex(/^[a-f0-9]{40}$/), workspaceHead: z.string().regex(/^[a-f0-9]{40}$/),
     workspaceConfigSha256: z.string().regex(/^[a-f0-9]{64}$/),
     sourcePolicySha256: z.string().regex(/^[a-f0-9]{64}$/),
+    member: z.string().regex(/^[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*$/u).optional(),
+    memberConfigSha256: z.string().regex(/^[a-f0-9]{64}$/).optional(),
     fleetId: z.string().min(1), registration: z.string().min(1), registryRoot: z.string().min(1),
   }).strict().optional(),
   revisionMode: z.enum(["off", "commit-after-verify"]),

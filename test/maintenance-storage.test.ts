@@ -50,6 +50,10 @@ async function fixture() {
   await writeFile(workspaceConfigPath(canonical), JSON.stringify({ schemaVersion: 4, fleetId: "fixture",
     packages: [{ name: "core", source: "/synthetic/source", driver: "local", adapter: "codex", mode: "pinned" }],
     mutationPolicy: policy }));
+  await mkdir(join(canonical, "profiles/member/.agentwheel"), { recursive: true });
+  await writeFile(workspaceConfigPath(join(canonical, "profiles/member")), JSON.stringify({
+    schemaVersion: 1, packages: [{ name: "member", source: "/synthetic/member", driver: "local", adapter: "codex", mode: "pinned" }],
+  }));
   await writeFile(join(canonical, ".syncwheel/manifest.json"), "{}");
   await git(canonical, "add", ".");
   await git(canonical, "commit", "-qm", "base");
@@ -103,6 +107,47 @@ it("commits only in independent storage while retaining registered identity and 
   expect(await readFile(workspaceConfigPath(f.canonical))).toEqual(config);
   expect(await git(f.source, "rev-parse", "HEAD")).not.toBe(f.revision);
   expect(await readFile(join(f.root, "forbidden-hook")).catch(() => null)).toBeNull();
+});
+
+it("binds member configuration and generated locks to independent storage under the registered owner", async () => {
+  const f = await fixture();
+  const member = "profiles/member";
+  const owningMember = join(f.canonical, member);
+  const memberSource = join(f.source, member);
+  const before = await readFile(workspaceConfigPath(owningMember));
+  await withMaintenanceStorageContext(async () => {
+    await activateMaintenanceStorage({ fleet: "fixture", source: f.source, revision: f.revision, globalRoot: f.globalRoot, member });
+    expect(workspaceStorageRoot(owningMember)).toBe(memberSource);
+    expect(await resolveWorkspaceOwnershipScope(owningMember, { globalRoot: f.globalRoot }))
+      .toEqual({ root: f.canonical, fleetId: "fixture" });
+    const mutation = await GovernedMutation.begin({ workspaceRoot: owningMember, globalRoot: f.globalRoot,
+      commandName: "agentwheel pin", reason: "Pin reviewed member package", operationId: "maintenance-member-pin" });
+    const proposed = await readWorkspaceConfig(owningMember);
+    proposed.packages[0].requestedRef = "b".repeat(40);
+    await writeWorkspaceConfig(owningMember, proposed);
+    const receipt = await mutation!.complete();
+    expect(receipt.maintenanceStorage?.member).toBe(member);
+    expect(receipt.repositoryRoot).toBe(f.source);
+    expect(receipt.workspaceRoot).toBe(owningMember);
+    expect(receipt.status).toBe("succeeded");
+    await assertMaintenanceLease();
+  });
+  expect(await readFile(workspaceConfigPath(owningMember))).toEqual(before);
+  expect(await git(f.source, "diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"))
+    .toBe("profiles/member/.agentwheel/config.json");
+});
+
+it("rejects a member outside the registered worktree and changes to a bound member configuration", async () => {
+  const f = await fixture();
+  const options = { fleet: "fixture", source: f.source, revision: f.revision, globalRoot: f.globalRoot };
+  await withMaintenanceStorageContext(async () => {
+    await expect(activateMaintenanceStorage({ ...options, member: "../source" })).rejects.toThrow("canonical relative");
+    await activateMaintenanceStorage({ ...options, member: "profiles/member" });
+    const path = join(f.canonical, "profiles/member/.agentwheel/config.json");
+    const bytes = await readFile(path, "utf8");
+    await writeFile(path, `${bytes}\n`);
+    await expect(assertMaintenanceLease()).rejects.toThrow("member configuration lease changed");
+  });
 });
 
 it("rejects dirty sources and source profile/identity changes before binding", async () => {

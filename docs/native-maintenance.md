@@ -17,6 +17,14 @@ options also support `pin`, `plan`, `status` and mutation recovery. They require
 an existing `--fleet`; they do not register or transfer ownership. Composite
 profiles must be qualified one owning workspace at a time.
 
+For a tracked workspace contained by the registered fleet, pass its relative
+path with `--maintenance-member profiles/example`. Select the member's named
+agent with `--agent`; the registered fleet retains ownership, and the member
+keeps its existing install-state namespace. The source must retain the member's
+runtime declarations, inherit the registered mutation policy, and store changes
+only below the selected member's `.agentwheel/config.json` or
+`.agentwheel/locks/`. Repeat the same member flag when recovering its receipt.
+
 For a configured package, select one registered agent at a time and preserve its
 configured adapter options. Do not combine a package argument with `--profile`:
 that path treats the argument as a standalone source and can propose removal of

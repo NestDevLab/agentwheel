@@ -259,27 +259,37 @@ it("rechecks source ancestry and product history after activation before mutatio
   });
 });
 
-it("recovers dirty metadata only with the original receipt and registered owner", async () => {
+it.each([undefined, "profiles/member"])("recovers dirty metadata only with the original receipt and member binding (%s)", async (member) => {
   const f = await fixture();
+  const owningWorkspace = member ? join(f.canonical, member) : f.canonical;
+  const options = { fleet: "fixture", source: f.source, revision: f.revision, globalRoot: f.globalRoot, member };
   let operationId = "";
   await withMaintenanceStorageContext(async () => {
-    await f.activate();
-    const mutation = await GovernedMutation.begin({ workspaceRoot: f.canonical, globalRoot: f.globalRoot,
+    await activateMaintenanceStorage(options);
+    const mutation = await GovernedMutation.begin({ workspaceRoot: owningWorkspace, globalRoot: f.globalRoot,
       commandName: "agentwheel pin", reason: "Recover verified package pin" });
     operationId = mutation!.operationId;
-    const config = await readWorkspaceConfig(f.canonical);
+    const config = await readWorkspaceConfig(owningWorkspace);
     config.packages[0].requestedRef = "e".repeat(40);
-    await writeWorkspaceConfig(f.canonical, config);
+    await writeWorkspaceConfig(owningWorkspace, config);
     await mutation!.fail(new Error("Interrupted after successful handler"));
     await updateMutationReceipt(await readMutationReceipt(operationId), { status: "handler-succeeded" });
   });
   await withMaintenanceStorageContext(async () => {
-    await expect(f.activate()).rejects.toThrow("must be clean");
-    await activateMaintenanceStorage({ fleet: "fixture", source: f.source, revision: f.revision,
-      globalRoot: f.globalRoot, recoveryOperation: operationId });
+    await expect(activateMaintenanceStorage(options)).rejects.toThrow("must be clean");
+    const recovery = { ...options, recoveryOperation: operationId };
+    if (member) {
+      await expect(activateMaintenanceStorage({ ...recovery, member: undefined })).rejects.toThrow("outside configuration/lock storage");
+      const foreign = join(f.source, ".agentwheel/locks/foreign.graph-lock.json");
+      await mkdir(join(f.source, ".agentwheel/locks"));
+      await writeFile(foreign, "{}");
+      await expect(activateMaintenanceStorage(recovery)).rejects.toThrow("outside configuration/lock storage");
+      await rm(foreign);
+    }
+    await activateMaintenanceStorage(recovery);
     const recovered = await resumeMutation(operationId, "recover");
     expect(recovered.status).toBe("succeeded");
-    expect(recovered.workspaceRoot).toBe(f.canonical);
+    expect(recovered.workspaceRoot).toBe(owningWorkspace);
     expect(recovered.repositoryRoot).toBe(f.source);
   });
   expect(await git(f.source, "status", "--porcelain")).toBe("");

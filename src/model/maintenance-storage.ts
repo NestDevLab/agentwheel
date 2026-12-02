@@ -168,8 +168,7 @@ export async function activateMaintenanceStorage(input: { fleet: string; source:
   if (dirty) {
     const changed = await git(sourceRoot, "diff", "--name-only", "--no-renames", "HEAD", "--");
     const untracked = await git(sourceRoot, "ls-files", "--others", "--exclude-standard");
-    if ([changed, untracked].some(output => output.split("\n").some(path => path
-        && path !== ".agentwheel/config.json" && !path.startsWith(".agentwheel/locks/")))) {
+    if ([changed, untracked].some(output => output.split("\n").some(path => path && !isMaintenancePath(path, member)))) {
       throw new Error("Maintenance recovery contains changes outside configuration/lock storage.");
     }
   }

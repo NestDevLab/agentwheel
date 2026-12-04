@@ -1,11 +1,11 @@
 {
-  "changed_refs": [
-    "refs/heads/syncwheel/draft/focused-lock-dependency-provenance"
-  ],
-  "claimed_at": "2026-12-04T23:23:37+00:00",
+  "changed_refs": [],
+  "claimed_at": "2026-12-04T23:33:26+00:00",
+  "closed": true,
   "coordination_id": "default",
-  "operation_token": "4ae9f811-1a08-4fa9-84fd-10e4794663f7",
-  "publication_scope": "create:focused-lock-dependency-provenance",
+  "operation_token": "0a0578e5-6929-4a1d-93dc-17c291b1bd59",
+  "publication_scope": "close:focused-lock-dependency-provenance",
+  "reason": "Empty authoring stack: focused graph provenance already delivered by upstream PR 216",
   "source_ref": "refs/heads/syncwheel/draft/focused-lock-dependency-provenance",
   "syncwheel_version": "0.53.18"
 }

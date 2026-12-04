@@ -3576,8 +3576,12 @@ function retireFocusedAliasFromLock(
     const owners = artifact.owners.filter(candidate => candidate !== owner);
     return owners.length > 0 ? [{ ...artifact, owners }] : [];
   });
+  const otherNodes = new Set(lock.canonical.roots
+    .filter(root => root.rootId !== alias)
+    .flatMap(root => [...graphRootClosure(lock, root.rootId)]));
   const aliasNodes = graphRootClosure(lock, alias);
-  const retained = artifacts.some(artifact => artifact.owners.includes(owner) || aliasNodes.has(artifact.graphNodeId));
+  const retained = artifacts.some(artifact => artifact.owners.includes(owner)
+    || (aliasNodes.has(artifact.graphNodeId) && !otherNodes.has(artifact.graphNodeId)));
   const roots = retained ? lock.canonical.roots : lock.canonical.roots.filter(root => root.rootId !== alias);
   return { ...lock, canonical: { ...lock.canonical, artifacts, roots } };
 }

@@ -540,6 +540,15 @@ readline.createInterface({input: process.stdin}).on("line", line => {
     expect(lock.canonical.artifacts.find((artifact: { name: string }) => artifact.name === "second").owners)
       .toContain("workspace:old-owner");
     expect(await readFile(firstSkill)).toEqual(content);
+
+    const secondArgs = args.map(arg => arg === "skills/first" ? "skills/second" : arg);
+    await runCli(["install", ...secondArgs], cwd);
+    const finalGraph = JSON.parse(await readFile(lockPath, "utf8"));
+    expect(finalGraph.canonical.roots.map((root: { rootId: string }) => root.rootId)).toEqual(["new-owner"]);
+    for (const artifact of finalGraph.canonical.artifacts) {
+      expect(artifact.owners).toEqual(["workspace:new-owner"]);
+    }
+    expect(await readFile(firstSkill)).toEqual(content);
   }, 30_000);
 
   it("updates one member instruction block locally under its existing manifest key", async () => {

@@ -35,6 +35,13 @@ When only one configured rule, instruction or role is in scope, use
 `--select` changes the package selection and is not equivalent. Focused
 installation rejects new sources, profiles and combined selection flags.
 
+To retire one obsolete package alias from a skill whose installed bytes already
+match its configured replacement, add `--retire-owner OLD_ALIAS` to a focused
+`plan` or `install --dry-run` with `--agent`, `--only-source` and
+`--artifact skills/NAME`. The old alias must be absent from the configuration
+and present on the same workspace's installed skill. The applied install
+updates that skill's ownership metadata while preserving sibling claims.
+
 Repository-local Git environment selectors must be unset; Agentwheel rejects
 them rather than changing effective configuration or hooks. The canonical Git
 root is frozen in the receipt and rechecked for normal operations and recovery.

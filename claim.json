@@ -2,10 +2,10 @@
   "changed_refs": [
     "refs/heads/pr/openclaw-key-ownership-rehome"
   ],
-  "claimed_at": "2026-11-19T09:57:22+00:00",
+  "claimed_at": "2026-12-04T09:59:14+00:00",
   "coordination_id": "default",
-  "operation_token": "92126810-c08d-423f-8798-30ccc22d288f",
+  "operation_token": "ec1ba4b9-e8d7-4d2d-9769-3ae1eb7d7707",
   "publication_scope": "compose-stack:openclaw-key-ownership-rehome",
   "source_ref": "refs/heads/pr/openclaw-key-ownership-rehome",
-  "syncwheel_version": "0.47.28"
+  "syncwheel_version": "0.53.18"
 }

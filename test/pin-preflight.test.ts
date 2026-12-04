@@ -88,6 +88,23 @@ describe("pin collision preflight", () => {
     expect(await readFile(configPath, "utf8")).toContain(after);
   });
 
+  it("accepts a pin that adds an overlapping source fragment without an install destination", async () => {
+    const { workspace, configPath } = await fixture("left", claudeProfile);
+    for (const root of ["left", "right"]) {
+      const source = join(workspace, root);
+      const manifestPath = join(source, "openpack.json");
+      const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+      manifest.provides.push({ type: "fragments", path: "fragments" });
+      await writeText(manifestPath, JSON.stringify(manifest));
+      await writeText(join(source, "fragments", "policy.md"), `# ${root} policy\n`);
+    }
+    const after = await commitAll(join(workspace, "right"), "add source fragment");
+    const before = await readFile(configPath, "utf8");
+
+    await expect(pin(workspace, after, [], true)).resolves.toBeDefined();
+    expect(await readFile(configPath, "utf8")).toBe(before);
+  });
+
   it("does not compare packages that never reach the same runtime", async () => {
     const { workspace, configPath, after } = await fixture(
       "right",

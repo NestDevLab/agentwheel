@@ -258,6 +258,7 @@ describe("CLI verb redesign", () => {
   it("updates one focused MCP artifact while preserving sibling package state", async () => {
     const workspace = await tempRoot("agentwheel-focused-mcp-workspace-");
     const source = await tempRoot("agentwheel-focused-mcp-source-");
+    const unrelated = await namedSkillPackageFixture("fixture/unrelated", "unrelated", "unrelated-v1");
     await mkdir(join(source, "mcp"), { recursive: true });
     await mkdir(join(source, "skills", "sibling"), { recursive: true });
     const writeMcp = async (command: string) => writeFile(join(source, "mcp", "focused.json"), `${JSON.stringify({
@@ -294,6 +295,14 @@ describe("CLI verb redesign", () => {
         installationType: "local",
         mode: "tracking",
         select: ["mcp/focused.json", "skills/sibling"],
+      }, {
+        name: "unrelated-pack",
+        source: unrelated,
+        driver: "local",
+        adapter: "codex",
+        installationType: "local",
+        mode: "tracking",
+        select: ["skills/unrelated"],
       }],
       registry: {},
       profiles: {},
@@ -307,7 +316,34 @@ describe("CLI verb redesign", () => {
       },
     }, null, 2)}\n`, "utf8");
 
-    await runCli(["install", "focused-pack", "--agent", "runtime", "--only-source"], { cwd: workspace });
+    await runCli(["install", "--agent", "runtime"], { cwd: workspace });
+    const [lockPath] = (await filesBelow(join(workspace, ".agentwheel", "locks")))
+      .filter((path) => path.endsWith(".graph-lock.json"));
+    const lockBefore = await readTestGraphLock(workspace);
+    const unrelatedRoot = lockBefore.canonical.roots.find((root) => root.rootId === "unrelated-pack")!;
+    const unrelatedNode = lockBefore.canonical.nodes.find((node) => node.id === unrelatedRoot.graphNodeId)!;
+    // A prior focused update moved the root pointer but left another revision owned by that workspace.
+    const historicalNode = {
+      ...unrelatedNode,
+      id: "fixture/unrelated@0.9.0+historical",
+      version: "0.9.0",
+      requiredBy: [...unrelatedNode.requiredBy],
+    };
+    const retiredNode = { ...historicalNode, id: "fixture/unrelated@0.8.0+retired", version: "0.8.0", requiredBy: ["workspace:unconfigured"] };
+    const historicalEdge = {
+      from: historicalNode.id,
+      to: unrelatedNode.id,
+      alias: "shared",
+      source: unrelatedRoot.source,
+      normalizedSource: unrelatedRoot.normalizedSource,
+      mode: "tracking",
+      optional: false,
+      selected: [],
+    };
+    unrelatedNode.requiredBy.push(historicalNode.id);
+    lockBefore.canonical.nodes.push(historicalNode, retiredNode);
+    lockBefore.canonical.edges.push(historicalEdge);
+    await writeFile(lockPath!, `${JSON.stringify(lockBefore, null, 2)}\n`, "utf8");
     const skillPath = join(workspace, ".agents", "skills", "sibling", "SKILL.md");
     expect(await readFile(skillPath, "utf8")).toContain("# sibling-v1");
 
@@ -321,6 +357,10 @@ describe("CLI verb redesign", () => {
     expect(update.stdout).toContain("KEEP     MANAGED  skills/sibling");
     expect(await readFile(join(workspace, ".codex", "config.toml"), "utf8")).toContain("focused-v2");
     expect(await readFile(skillPath, "utf8")).toContain("# sibling-v1");
+    const lockAfter = await readTestGraphLock(workspace);
+    expect(lockAfter.canonical.nodes).toContainEqual(historicalNode);
+    expect(lockAfter.canonical.nodes.some((node) => node.id === retiredNode.id)).toBe(false);
+    expect(lockAfter.canonical.edges).toContainEqual(historicalEdge);
   });
 
   it("uses verified native storage for a Codex concurrency handoff without changing fleet source", async () => {
@@ -2014,10 +2054,12 @@ readline.createInterface({input: process.stdin}).on("line", line => {
     expect(update.stdout).toMatch(/UPDATE.*skills\/alpha/);
     expect(update.stdout).not.toMatch(/UPDATE.*skills\/beta/);
     const lockAfter = await readTestGraphLock(workspace);
+    const rootNodeAfter = lockAfter.canonical.roots.find((root) => root.rootId === "focused-root")?.graphNodeId;
     expect(lockAfter.canonical.nodes.find((node) => node.id === publicNodeBefore?.id)).toMatchObject({
       id: publicNodeBefore?.id,
       name: publicNodeBefore?.name,
       sourceHash: publicNodeBefore?.sourceHash,
+      requiredBy: expect.arrayContaining([reviewNodeBefore?.id, rootNodeAfter]),
     });
     expect(lockAfter.canonical.edges.find(
       (edge) => edge.from === reviewNodeBefore?.id && edge.to === publicNodeBefore?.id,

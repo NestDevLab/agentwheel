@@ -1,0 +1,11 @@
+{
+  "changed_refs": [
+    "refs/heads/pr/preserve-focused-lock-graph"
+  ],
+  "claimed_at": "2026-12-04T10:17:25+00:00",
+  "coordination_id": "default",
+  "operation_token": "a6757895-cf4f-4b7d-a6ce-8b657ea5f279",
+  "publication_scope": "compose-stack:preserve-focused-lock-graph",
+  "source_ref": "refs/heads/pr/preserve-focused-lock-graph",
+  "syncwheel_version": "0.53.11"
+}

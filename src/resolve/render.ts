@@ -330,7 +330,9 @@ function assignInstallNames(graph: ResolvedGraph, artifacts: ResolvedArtifact[])
   const overrides = overrideResult.overrides;
   const withOverrides = coalesceIdenticalPinnedArtifacts(overrideResult.artifacts, decisions, overrides);
 
-  const collisionGroups = [...groupBy(withOverrides, (artifact) => `${artifact.type}\0${artifact.installName}`).values()]
+  // Source fragments are resolved by graph node for composition and never claim an install path.
+  const installedArtifacts = withOverrides.filter((artifact) => artifact.type !== "fragments");
+  const collisionGroups = [...groupBy(installedArtifacts, (artifact) => `${artifact.type}\0${artifact.installName}`).values()]
     .filter((group) => group.length > 1);
   const toRename = new Set<ResolvedArtifact>();
   const unresolvable = collisionGroups.filter((group) => group.some((artifact) => decisions.has(decisionKey(artifact)))

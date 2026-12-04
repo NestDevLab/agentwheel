@@ -3705,26 +3705,19 @@ function mergeFocusedArtifactGraphLock(
       && (!previousFocusedIncludes.has(graphIncludeEdgeIdentity(edge))
         || previousPreservedIncludes.has(graphIncludeEdgeIdentity(edge))),
   );
+  const edges = uniqueBy([
+    ...current.canonical.edges.filter((edge) => currentNodeIds.has(edge.from) && currentNodeIds.has(edge.to)),
+    ...previous.canonical.edges.filter((edge) => previousNodeIds.has(edge.from) && previousNodeIds.has(edge.to)),
+  ], (edge) => `${edge.from}\0${edge.alias}\0${edge.to}`);
+  const nodes = mergeFocusedGraphNodes(current, previous, currentNodeIds, previousNodeIds, roots, edges);
 
   return canonicalizeGraphLock({
     ...current,
     canonical: {
       ...current.canonical,
       roots,
-      nodes: uniqueBy(
-        [
-          ...current.canonical.nodes.filter((node) => currentNodeIds.has(node.id)),
-          ...previous.canonical.nodes.filter((node) => previousNodeIds.has(node.id)),
-        ],
-        (node) => node.id,
-      ),
-      edges: uniqueBy(
-        [
-          ...current.canonical.edges.filter((edge) => currentNodeIds.has(edge.from) && currentNodeIds.has(edge.to)),
-          ...previous.canonical.edges.filter((edge) => previousNodeIds.has(edge.from) && previousNodeIds.has(edge.to)),
-        ],
-        (edge) => `${edge.from}\0${edge.alias}\0${edge.to}`,
-      ),
+      nodes,
+      edges,
       includeEdges: uniqueBy(
         [...currentIncludes, ...previousIncludes],
         graphIncludeEdgeIdentity,
@@ -3743,6 +3736,42 @@ function mergeFocusedArtifactGraphLock(
         ...previous.canonical.plainNameIncumbents.filter((entry) => !decisionMatchesFocusedArtifacts(entry, previousFocused)),
       ],
     },
+  });
+}
+
+function mergeFocusedGraphNodes(
+  current: GraphLock,
+  previous: GraphLock,
+  currentNodeIds: Set<string>,
+  previousNodeIds: Set<string>,
+  roots: GraphLock["canonical"]["roots"],
+  edges: GraphLock["canonical"]["edges"],
+): GraphLock["canonical"]["nodes"] {
+  const workspaceOwners = new Set(roots.map((root) => `workspace:${root.rootId}`));
+  const previousById = new Map(previous.canonical.nodes.map((node) => [node.id, node]));
+  const incoming = new Map<string, Set<string>>();
+  for (const edge of edges) {
+    const parents = incoming.get(edge.to) ?? new Set<string>();
+    parents.add(edge.from);
+    incoming.set(edge.to, parents);
+  }
+  return uniqueBy([
+    ...current.canonical.nodes.filter((node) => currentNodeIds.has(node.id)),
+    ...previous.canonical.nodes.filter((node) => previousNodeIds.has(node.id)),
+  ], (node) => node.id).map((node) => {
+    const old = previousNodeIds.has(node.id) ? previousById.get(node.id) : undefined;
+    const parents = incoming.get(node.id) ?? new Set<string>();
+    const declaredOwners = [...node.requiredBy, ...(old?.requiredBy ?? [])].filter((owner) =>
+      workspaceOwners.has(owner));
+    // Keep pre-existing foreign references this operation cannot resolve, without
+    // creating new dangling references to nodes pruned by the focused update.
+    const historicalOwners = old?.requiredBy.filter((owner) =>
+      !owner.startsWith("workspace:") && !previousById.has(owner)) ?? [];
+    return {
+      ...node,
+      requiredBy: sortedUniqueValues([...declaredOwners, ...parents, ...historicalOwners]),
+      selected: sortedUniqueValues([...node.selected, ...(old?.selected ?? [])]),
+    };
   });
 }
 
@@ -3786,10 +3815,18 @@ function preservedGraphNodeIds(
       }
     }
   }
+  const unrelatedOwners = new Set<string>();
   for (const root of lock.canonical.roots) {
     if (root.rootId === replacedRootId) continue;
+    unrelatedOwners.add(`workspace:${root.rootId}`);
     for (const nodeId of graphRootClosure(lock, root.rootId)) selected.add(nodeId);
   }
+  // Focused updates can leave sibling artifacts bound to a previous revision of
+  // another root. Preserve the workspace-owned nodes and their dependencies.
+  const historicalRoots = lock.canonical.nodes
+    .filter((node) => !selected.has(node.id) && node.requiredBy.some((owner) => unrelatedOwners.has(owner)))
+    .map((node) => node.id);
+  for (const nodeId of graphNodeClosure(lock, historicalRoots)) selected.add(nodeId);
   return selected;
 }
 
@@ -3950,9 +3987,12 @@ function scopeUpdatePlanToRoot(
 
 function graphRootClosure(lock: GraphLock, rootId: string): Set<string> {
   const root = lock.canonical.roots.find((candidate) => candidate.rootId === rootId);
-  if (!root) return new Set();
+  return graphNodeClosure(lock, root ? [root.graphNodeId] : []);
+}
+
+function graphNodeClosure(lock: GraphLock, roots: string[]): Set<string> {
   const selected = new Set<string>();
-  const queue = [root.graphNodeId];
+  const queue = [...roots];
   while (queue.length > 0) {
     const nodeId = queue.shift()!;
     if (selected.has(nodeId)) continue;

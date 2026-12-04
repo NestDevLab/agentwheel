@@ -2,10 +2,10 @@
   "changed_refs": [
     "refs/heads/syncwheel/draft/session-lifecycle-owner-retirement"
   ],
-  "claimed_at": "2026-12-04T10:01:11+00:00",
+  "claimed_at": "2026-12-04T10:06:23+00:00",
   "coordination_id": "default",
-  "operation_token": "5cb2d0a8-1157-4201-8dcb-3ccfc57f41b0",
-  "publication_scope": "create:session-lifecycle-owner-retirement",
+  "operation_token": "57a7dd5b-13a4-4b68-8da8-e6e86376bd27",
+  "publication_scope": "stack:session-lifecycle-owner-retirement",
   "source_ref": "refs/heads/syncwheel/draft/session-lifecycle-owner-retirement",
   "syncwheel_version": "0.53.18"
 }

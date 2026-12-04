@@ -485,6 +485,63 @@ readline.createInterface({input: process.stdin}).on("line", line => {
     await expect(runCli([...binding, "plan", ...scope, "--select", "skills/sibling"])).rejects.toMatchObject({ stderr: expect.stringContaining("cannot be combined") });
   }, 30_000);
 
+  it("retires an unconfigured owner from one unchanged skill and preserves a sibling claim", async () => {
+    const workspace = await tempRoot();
+    const pack = await tempRoot();
+    for (const name of ["first", "second"]) {
+      await mkdir(join(pack, "skills", name), { recursive: true });
+      await writeFile(join(pack, "skills", name, "SKILL.md"),
+        `---\nname: ${name}\ndescription: Fixture skill.\n---\nFixture instructions.\n`);
+    }
+    await writeFile(join(pack, "openpack.json"), JSON.stringify({
+      schemaVersion: 2, name: "fixture/skills", version: "1.0.0", provides: [{ type: "skills", path: "skills" }],
+    }));
+    const configDir = join(workspace, ".agentwheel");
+    await mkdir(configDir);
+    const configPath = join(configDir, "config.json");
+    const packages = ["old-owner", "new-owner"].map(name => ({
+      name, source: pack, driver: "local", adapter: "codex", mode: "pinned",
+    }));
+    const config = {
+      schemaVersion: 4, packages,
+      agents: { fixture: { adapter: "codex", transport: "local", root: workspace, installationType: "local" } },
+    };
+    await writeFile(configPath, JSON.stringify(config));
+    const cwd = { cwd: workspace };
+    await runCli(["install", "--local", "--agent", "fixture"], cwd);
+    const args = ["new-owner", "--local", "--agent", "fixture", "--only-source",
+      "--artifact", "skills/first", "--retire-owner", "old-owner"];
+    await expect(runCli(["plan", ...args], cwd)).rejects.toMatchObject({
+      stderr: expect.stringContaining("still configured"),
+    });
+    await writeFile(configPath, JSON.stringify({ ...config, packages: packages.slice(1) }));
+
+    const paths = await filesBelow(configDir);
+    const manifestPath = paths.find(path => path.endsWith(".install-manifest.json"))!;
+    const lockPath = paths.find(path => path.endsWith(".graph-lock.json"))!;
+    const before = JSON.parse(await readFile(manifestPath, "utf8"));
+    const firstSkill = join(workspace, ".agents", "skills", "first", "SKILL.md");
+    const content = await readFile(firstSkill);
+    await writeFile(firstSkill, Buffer.concat([content, Buffer.from("Runtime drift.\n")]));
+    await expect(runCli(["plan", ...args], cwd)).rejects.toMatchObject({
+      stderr: expect.stringContaining("requires one unchanged skill"),
+    });
+    await writeFile(firstSkill, content);
+    const plan = JSON.parse((await runCli(["plan", ...args, "--json"], cwd)).stdout);
+    expect(plan.targets[0].summary).toMatchObject({ update: 0, remove: 0, conflict: 0 });
+    await runCli(["install", ...args], cwd);
+    const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+    const lock = JSON.parse(await readFile(lockPath, "utf8"));
+    expect(manifest.entries.find((entry: { artifactName: string }) => entry.artifactName === "first").owners).toEqual(["workspace:new-owner"]);
+    expect(manifest.entries.find((entry: { artifactName: string }) => entry.artifactName === "second"))
+      .toEqual(before.entries.find((entry: { artifactName: string }) => entry.artifactName === "second"));
+    expect(lock.canonical.artifacts.find((artifact: { name: string }) => artifact.name === "first").owners)
+      .toEqual(["workspace:new-owner"]);
+    expect(lock.canonical.artifacts.find((artifact: { name: string }) => artifact.name === "second").owners)
+      .toContain("workspace:old-owner");
+    expect(await readFile(firstSkill)).toEqual(content);
+  }, 30_000);
+
   it("updates one member instruction block locally under its existing manifest key", async () => {
     const owner = await tempRoot(), source = await tempRoot(), runtime = await tempRoot();
     const pack = await tempRoot(), instructions = join(pack, "instructions");

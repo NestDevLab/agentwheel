@@ -579,6 +579,7 @@ program
   .option("--profile <name>", "workspace runtime profile")
   .option("--mode <mode>", "pinned or tracking")
   .option("--artifact <type/name>", "install only one configured artifact while preserving sibling state")
+  .option("--retire-owner <alias>", "retire one unconfigured package alias from a byte-identical focused skill")
   .option("--select <type/name>", "select an artifact by type/name (repeatable or comma-separated)", collectSelectOption, [] as string[])
   .option("--skill <name>", "select a skill by name (repeatable or comma-separated)", collectSkillOption, [] as string[])
   .option("--with-suggestions", "include suggested companion artifacts for selected roots", false)
@@ -623,6 +624,7 @@ program
   .option("--all-detected", "run for every runtime directory detected in the target root", false)
   .option("--mode <mode>", "pinned or tracking")
   .option("--artifact <type/name>", "install only one configured artifact while preserving sibling state")
+  .option("--retire-owner <alias>", "retire one unconfigured package alias from a byte-identical focused skill")
   .option("--select <type/name>", "select an artifact by type/name (repeatable or comma-separated)", collectSelectOption, [] as string[])
   .option("--skill <name>", "select a skill by name (repeatable or comma-separated)", collectSkillOption, [] as string[])
   .option("--with-suggestions", "include suggested companion artifacts for selected roots", false)
@@ -2087,6 +2089,10 @@ async function runInstallCommand(
   if (options.artifact && ((options.select?.length ?? 0) > 0 || (options.skill?.length ?? 0) > 0)) {
     throw new Error("--artifact cannot be combined with --select or --skill.");
   }
+  if (options.retireOwner && (!options.artifact?.startsWith("skills/") || !options.onlySource
+    || !options.agent || options.all || options.allDetected)) {
+    throw new Error("--retire-owner requires --artifact skills/NAME, --only-source, and one named --agent.");
+  }
   const normalizedOptions = normalizeRuntimeScopeOptions({
     ...options,
     focusedArtifact: options.artifact ? parseFocusedArtifact(options.artifact) : options.focusedArtifact,
@@ -2782,6 +2788,7 @@ interface GraphCliOptions {
   expectedFromWorkspaceOwner?: string;
   artifact?: string;
   focusedArtifact?: { type: string; name: string };
+  retireOwner?: string;
   deferForeignStateCheck?: boolean;
 }
 
@@ -2934,6 +2941,9 @@ async function collectGraphPlansForTarget(
 ) {
   const targetOptions = optionsForResolvedTarget(options, target);
   const config = await readMergedWorkspaceConfig(target.workspaceRoot);
+  if (targetOptions.retireOwner && config.packages.some(pkg => pkg.name === targetOptions.retireOwner)) {
+    throw new Error("Cannot retire a package alias that is still configured.");
+  }
   const targetPackages = packagesForCliTarget(config.packages, target, targetOptions);
   const groups = new Map<string, PackageGraphGroup>();
   const selectedArtifacts = selectedArtifactsFromOptions(targetOptions);
@@ -3159,9 +3169,12 @@ async function collectGraphPlansForTarget(
     if ((behavior.mode === "install" || behavior.mode === "update") && scopedRootId) {
       const manifest = result.previousManifest;
       const previousLock = result.previousGraphLock;
+      if (targetOptions.retireOwner && !previousLock) {
+        throw new Error("--retire-owner requires an existing graph lock.");
+      }
       const scopedResult = targetOptions.focusedArtifact
         ? previousLock
-          ? scopeUpdatePlanToArtifact(result, scopedRootId, targetOptions.focusedArtifact, previousLock, manifest)
+          ? scopeUpdatePlanToArtifact(result, scopedRootId, targetOptions.focusedArtifact, previousLock, manifest, targetOptions.retireOwner)
           : scopeInstallPlanToArtifact(result, scopedRootId, targetOptions.focusedArtifact, manifest)
         : previousLock
           ? scopeUpdatePlanToRoot(result, scopedRootId, previousLock, manifest)
@@ -3452,9 +3465,27 @@ function scopeUpdatePlanToArtifact(
   focused: FocusedArtifact,
   previousLock: GraphLock,
   manifest: InstallManifest | undefined,
+  retireAlias?: string,
 ): GraphSourcePlanResult {
-  const scoped = scopePlanOperationsToArtifact(result, rootId, focused, manifest, previousLock);
-  const graphLock = mergeFocusedArtifactGraphLock(scoped.bundle.graphLock, previousLock, rootId, focused);
+  const retiredOwner = retireAlias && `workspace:${retireAlias}`;
+  if (retiredOwner) {
+    const matches = result.plan.operations.filter(op =>
+      op.artifactType === focused.type && op.artifactName === focused.name
+      && op.owners?.includes(`workspace:${rootId}`));
+    const op = matches.length === 1 ? matches[0] : undefined;
+    const entry = manifest?.entries.find(candidate => candidate.path === op?.relativeDestPath);
+    if (!op || !entry || op.action !== "skip" || op.mode || op.mergeStrategy
+      || !op.currentHash || op.currentHash !== op.desiredHash
+      || !("workspaceOwner" in entry) || op.workspaceOwner !== entry.workspaceOwner
+      || !("owners" in entry) || !Array.isArray(entry.owners) || !entry.owners.includes(retiredOwner)) {
+      throw new Error("Alias retirement requires one unchanged skill with the obsolete claim and its configured replacement.");
+    }
+  }
+  const scoped = scopePlanOperationsToArtifact(result, rootId, focused, manifest, previousLock, retiredOwner);
+  const retirementBase = retireAlias && retiredOwner
+    ? retireFocusedAliasFromLock(previousLock, focused, retireAlias, retiredOwner)
+    : previousLock;
+  const graphLock = mergeFocusedArtifactGraphLock(scoped.bundle.graphLock, retirementBase, rootId, focused);
   const graphLockDigest = createHash("sha256").update(canonicalGraphLockJson(graphLock)).digest("hex");
   return {
     ...scoped,
@@ -3471,6 +3502,7 @@ function scopePlanOperationsToArtifact(
   focused: FocusedArtifact,
   manifest: InstallManifest | undefined,
   previousLock?: GraphLock,
+  retiredOwner?: string,
 ): GraphSourcePlanResult {
   const currentArtifacts = focusedArtifactsForRoot(result.bundle.graphLock, rootId, focused);
   const previousArtifacts = previousLock ? focusedArtifactsForRoot(previousLock, rootId, focused) : [];
@@ -3487,9 +3519,10 @@ function scopePlanOperationsToArtifact(
       const entry = manifestByPath.get(operation.relativeDestPath);
       if (operation.action !== "remove" && entry && "owners" in entry && Array.isArray(entry.owners)
         && entry.owners.every(owner => typeof owner === "string") && "workspaceOwner" in entry && entry.workspaceOwner === operation.workspaceOwner) {
-        // Focused delivery changes one artifact, not the other package claims on it.
-        const owners = sortedUniqueValues([...(operation.owners ?? []), ...entry.owners]);
-        operations.push({ ...operation, owners });
+        // Preserve other package claims except the explicitly retired alias.
+        const owners = sortedUniqueValues([...(operation.owners ?? []), ...entry.owners]
+          .filter(owner => owner !== retiredOwner));
+        operations.push({ ...operation, owners, reason: retiredOwner ? `retire obsolete package owner ${retiredOwner}` : operation.reason });
         if (operation.graphNodeId) retainedOwners.set(operation.graphNodeId,
           sortedUniqueValues([...(retainedOwners.get(operation.graphNodeId) ?? []), ...owners]));
       } else {
@@ -3533,6 +3566,20 @@ function scopePlanOperationsToArtifact(
       hasBlockingChanges: operations.some((operation) => operation.action === "drift" || operation.action === "conflict"),
     },
   };
+}
+
+function retireFocusedAliasFromLock(
+  lock: GraphLock, focused: FocusedArtifact, alias: string, owner: string,
+): GraphLock {
+  const artifacts = lock.canonical.artifacts.flatMap(artifact => {
+    if (!graphArtifactMatchesFocus(artifact, focused) || !artifact.owners.includes(owner)) return [artifact];
+    const owners = artifact.owners.filter(candidate => candidate !== owner);
+    return owners.length > 0 ? [{ ...artifact, owners }] : [];
+  });
+  const aliasNodes = graphRootClosure(lock, alias);
+  const retained = artifacts.some(artifact => artifact.owners.includes(owner) || aliasNodes.has(artifact.graphNodeId));
+  const roots = retained ? lock.canonical.roots : lock.canonical.roots.filter(root => root.rootId !== alias);
+  return { ...lock, canonical: { ...lock.canonical, artifacts, roots } };
 }
 
 function focusedArtifactOwnerKeys(

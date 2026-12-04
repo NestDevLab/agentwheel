@@ -1,0 +1,11 @@
+{
+  "changed_refs": [
+    "refs/heads/syncwheel/draft/focused-lock-dependency-provenance"
+  ],
+  "claimed_at": "2026-12-04T23:23:37+00:00",
+  "coordination_id": "default",
+  "operation_token": "4ae9f811-1a08-4fa9-84fd-10e4794663f7",
+  "publication_scope": "create:focused-lock-dependency-provenance",
+  "source_ref": "refs/heads/syncwheel/draft/focused-lock-dependency-provenance",
+  "syncwheel_version": "0.53.18"
+}

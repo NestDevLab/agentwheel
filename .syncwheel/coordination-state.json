@@ -1,7 +1,5 @@
 {
-  "changed_refs": {
-    "refs/heads/pr/preserve-focused-lock-graph": "2fe5eaabf1e6bfed1bb15a89c0b53ab6f68b4feb"
-  },
+  "changed_refs": {},
   "claims": {
     "refs/heads/branch/agentwheel-resolver-selection-refresh": "fd270efc931e8f3a41088e0642c7ad3a7b38ad31",
     "refs/heads/fix/catalogue-worker-cpu": "0fbd4f0edaebf2c72e7df537e4debe8e0ccd6b3b",
@@ -46,7 +44,7 @@
     "refs/heads/pr/package-runtime-opt-in-0.20.20": "cc5275b2363f79a25c76eacf78276438aa170e43",
     "refs/heads/pr/pin-collision-guard": "930a58f88b98384b4dabb3d2618c3a91955e4af5",
     "refs/heads/pr/pin-package-declarations": "68c9374cb142b2a4167733e29ae84ad0ff0caac4",
-    "refs/heads/pr/preserve-focused-lock-graph": "9f39acd4ce40d4d5cc1cc60dfed638cdca1df7c7",
+    "refs/heads/pr/preserve-focused-lock-graph": "f911d11a7517b884e44d05f4e592f086e24a6193",
     "refs/heads/pr/preserve-mcp-preferences": "995886462c8a215e32bf94e079e94846eed7370c",
     "refs/heads/pr/provider-timeout-bound": "409a76201d089e942c5d566c0027040177c0ccf7",
     "refs/heads/pr/read-effects-policy": "9f963a55314c1710918372ad1b239c2e6f9e6121",
@@ -75,7 +73,7 @@
     "refs/heads/syncwheel/draft/stable-legacy-state-recovery": "0e5e5ff28ff1e042e0d321d848abb7f7d11b2437"
   },
   "coordination_id": "default",
-  "created_at": "2026-12-04T10:17:25+00:00",
+  "created_at": "2026-12-04T10:31:11+00:00",
   "installation_id": "e83434d1-e09b-4dd1-8bdf-a5f7970573c6",
   "managed_refs": {
     "refs/heads/branch/agentwheel-resolver-selection-refresh": "4f526d30c8dd48349aaca007014b10080c21493c",
@@ -217,8 +215,7 @@
         "cas-block-hash",
         "json-contribution-retirement",
         "openclaw-key-ownership-rehome",
-        "session-lifecycle-owner-retirement",
-        "preserve-focused-lock-graph"
+        "session-lifecycle-owner-retirement"
       ],
       "strategy": "cherry-pick"
     },
@@ -400,26 +397,16 @@
         "id": "session-lifecycle-owner-retirement",
         "integration_branch": "main-integration",
         "target_branch": "main"
-      },
-      {
-        "base": "3a5ff8e3009d0926fbd7399ae173db5cf4acab92",
-        "branch": "pr/preserve-focused-lock-graph",
-        "commits": [
-          "2fe5eaabf1e6bfed1bb15a89c0b53ab6f68b4feb"
-        ],
-        "id": "preserve-focused-lock-graph",
-        "integration_branch": "main-integration",
-        "target_branch": "main"
       }
     ],
     "version": 2
   },
   "manifest_digest": "e759efab3dc654bd21c2556fd3ef08f67a42eda337137f7300e652bbdc5bf91f",
-  "operation_token": "a6757895-cf4f-4b7d-a6ce-8b657ea5f279",
-  "parent_state": "18574c28516f8af29ebffbd4825672b16eaf9aa6",
+  "operation_token": "9e9ebfd2-8e5e-4be0-83d0-6e5cd0f15794",
+  "parent_state": "075397fe0b6e8978c7b4136edb2ac256a1b72cd3",
   "projection_status": "partial",
-  "publication_id": "e5e2332d-3e64-40ac-9007-493b4860fe39",
-  "publication_scope": "compose-stack:preserve-focused-lock-graph",
+  "publication_id": "66e62101-2d9a-467d-9d4a-a272da3f1deb",
+  "publication_scope": "close:preserve-focused-lock-graph",
   "schema_version": 2,
   "syncwheel_version": "0.53.11",
   "tombstones": [
@@ -1166,6 +1153,14 @@
       "ref": "refs/heads/syncwheel/draft/session-lifecycle-owner-retirement",
       "remote_tip": "4707de5339dd2c7ec5e0c61d55ed817508c9505f",
       "stack": "session-lifecycle-owner-retirement"
+    },
+    {
+      "branch": "pr/preserve-focused-lock-graph",
+      "closed_at": "2026-12-04T10:30:58+00:00",
+      "reason": "absorbed",
+      "ref": "refs/heads/pr/preserve-focused-lock-graph",
+      "remote_tip": null,
+      "stack": "preserve-focused-lock-graph"
     }
   ]
 }

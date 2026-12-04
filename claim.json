@@ -1,11 +1,11 @@
 {
-  "changed_refs": [
-    "refs/heads/pr/preserve-focused-lock-graph"
-  ],
-  "claimed_at": "2026-12-04T10:17:25+00:00",
+  "changed_refs": [],
+  "claimed_at": "2026-12-04T10:31:11+00:00",
+  "closed": true,
   "coordination_id": "default",
-  "operation_token": "a6757895-cf4f-4b7d-a6ce-8b657ea5f279",
-  "publication_scope": "compose-stack:preserve-focused-lock-graph",
+  "operation_token": "9e9ebfd2-8e5e-4be0-83d0-6e5cd0f15794",
+  "publication_scope": "close:preserve-focused-lock-graph",
+  "reason": "absorbed",
   "source_ref": "refs/heads/pr/preserve-focused-lock-graph",
   "syncwheel_version": "0.53.11"
 }

@@ -521,7 +521,9 @@ readline.createInterface({input: process.stdin}).on("line", line => {
     const lockPath = paths.find(path => path.endsWith(".graph-lock.json"))!;
     const before = JSON.parse(await readFile(manifestPath, "utf8"));
     const firstSkill = join(workspace, ".agents", "skills", "first", "SKILL.md");
+    const secondSkill = join(workspace, ".agents", "skills", "second", "SKILL.md");
     const content = await readFile(firstSkill);
+    const siblingContent = await readFile(secondSkill);
     await writeFile(firstSkill, Buffer.concat([content, Buffer.from("Runtime drift.\n")]));
     await expect(runCli(["plan", ...args], cwd)).rejects.toMatchObject({
       stderr: expect.stringContaining("requires one unchanged skill"),
@@ -533,8 +535,11 @@ readline.createInterface({input: process.stdin}).on("line", line => {
     const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
     const lock = JSON.parse(await readFile(lockPath, "utf8"));
     expect(manifest.entries.find((entry: { artifactName: string }) => entry.artifactName === "first").owners).toEqual(["workspace:new-owner"]);
+    const siblingBefore = before.entries.find((entry: { artifactName: string }) => entry.artifactName === "second");
+    // Install rewrites the manifest timestamp even for entries preserved by a focused plan.
     expect(manifest.entries.find((entry: { artifactName: string }) => entry.artifactName === "second"))
-      .toEqual(before.entries.find((entry: { artifactName: string }) => entry.artifactName === "second"));
+      .toEqual({ ...siblingBefore, updatedAt: expect.any(String) });
+    expect(await readFile(secondSkill)).toEqual(siblingContent);
     expect(lock.canonical.artifacts.find((artifact: { name: string }) => artifact.name === "first").owners)
       .toEqual(["workspace:new-owner"]);
     expect(lock.canonical.artifacts.find((artifact: { name: string }) => artifact.name === "second").owners)

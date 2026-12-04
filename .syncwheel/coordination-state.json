@@ -1,6 +1,6 @@
 {
   "changed_refs": {
-    "refs/heads/syncwheel/draft/session-lifecycle-owner-retirement": "3a5ff8e3009d0926fbd7399ae173db5cf4acab92"
+    "refs/heads/syncwheel/draft/session-lifecycle-owner-retirement": "4707de5339dd2c7ec5e0c61d55ed817508c9505f"
   },
   "claims": {
     "refs/heads/branch/agentwheel-resolver-selection-refresh": "fd270efc931e8f3a41088e0642c7ad3a7b38ad31",
@@ -68,12 +68,12 @@
     "refs/heads/syncwheel/draft/mgt-0244-integration-preservation": "ace6b0de7412ad9d387fd76ef6b3ccf6da1b976e",
     "refs/heads/syncwheel/draft/mgt0406-runas-readonly": "ebf2d5ad072e9a6c429e07e1ea568390df1655c2",
     "refs/heads/syncwheel/draft/retire-incomplete-lock": "2037b501d3d14fa3c50949c5478539bf341e67d0",
-    "refs/heads/syncwheel/draft/session-lifecycle-owner-retirement": "b571b49ba16899c05bbeece20463cade3ca2ad1d",
+    "refs/heads/syncwheel/draft/session-lifecycle-owner-retirement": "2bf0793e370421cfb51fa93593e0e0955d117b0a",
     "refs/heads/syncwheel/draft/source-scoped-cleanup": "d9f82ddfd57ecf5263b538761634d71e9606d17e",
     "refs/heads/syncwheel/draft/stable-legacy-state-recovery": "0e5e5ff28ff1e042e0d321d848abb7f7d11b2437"
   },
   "coordination_id": "default",
-  "created_at": "2026-12-04T10:01:11+00:00",
+  "created_at": "2026-12-04T10:06:23+00:00",
   "installation_id": "e83434d1-e09b-4dd1-8bdf-a5f7970573c6",
   "managed_refs": {
     "refs/heads/branch/agentwheel-resolver-selection-refresh": "4f526d30c8dd48349aaca007014b10080c21493c",
@@ -172,7 +172,7 @@
     "refs/heads/syncwheel/draft/proof-scoped-self-fleet-normalization": "5622b73489fd9f59652004d59efb4250ab11ea4c",
     "refs/heads/syncwheel/draft/released-0-18-2-integration-recovery": "82ac6d171f9ba0320b9125608e0d7fda29544cb5",
     "refs/heads/syncwheel/draft/retire-incomplete-lock": "e1f0ec77402b25dfad44c85762e56152a957a3cd",
-    "refs/heads/syncwheel/draft/session-lifecycle-owner-retirement": "3a5ff8e3009d0926fbd7399ae173db5cf4acab92",
+    "refs/heads/syncwheel/draft/session-lifecycle-owner-retirement": "4707de5339dd2c7ec5e0c61d55ed817508c9505f",
     "refs/heads/syncwheel/draft/site-card-alignment": "0fe6b7deed0098cee0e1100cb7d2b673c9813bd4",
     "refs/heads/syncwheel/draft/source-scoped-cleanup": "7d37237db2b1c188846064b8745a9ec0f135e66a",
     "refs/heads/syncwheel/draft/stable-legacy-state-recovery": "0d1acc97c7ccfb7f3d67f47b19b416de65d786fb"
@@ -388,7 +388,9 @@
       {
         "base": "3a5ff8e3009d0926fbd7399ae173db5cf4acab92",
         "branch": "syncwheel/draft/session-lifecycle-owner-retirement",
-        "commits": [],
+        "commits": [
+          "4707de5339dd2c7ec5e0c61d55ed817508c9505f"
+        ],
         "id": "session-lifecycle-owner-retirement",
         "integration_branch": "main-integration",
         "state": "draft",
@@ -398,11 +400,11 @@
     "version": 2
   },
   "manifest_digest": "e759efab3dc654bd21c2556fd3ef08f67a42eda337137f7300e652bbdc5bf91f",
-  "operation_token": "5cb2d0a8-1157-4201-8dcb-3ccfc57f41b0",
-  "parent_state": "f3c3f92708a5e793405df80e5aeb7fa581a36b01",
+  "operation_token": "57a7dd5b-13a4-4b68-8da8-e6e86376bd27",
+  "parent_state": "ecabf03b0b933f78584376e576a19a5bdde6a418",
   "projection_status": "partial",
-  "publication_id": "ea4b4578-5306-435b-a46c-13ed0072e911",
-  "publication_scope": "create:session-lifecycle-owner-retirement",
+  "publication_id": "673e5f6c-dd0c-4dd4-a070-5ea5c6e49bee",
+  "publication_scope": "stack:session-lifecycle-owner-retirement",
   "schema_version": 2,
   "syncwheel_version": "0.53.18",
   "tombstones": [

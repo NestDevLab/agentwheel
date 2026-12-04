@@ -1,6 +1,6 @@
 {
   "changed_refs": {
-    "refs/heads/pr/session-lifecycle-owner-retirement": "047561a12d4e10baf604c316f1ea769caa1f3a75"
+    "refs/heads/syncwheel/draft/focused-lock-dependency-provenance": "22add20005e19549907181d4d270dfdf17334c8e"
   },
   "claims": {
     "refs/heads/branch/agentwheel-resolver-selection-refresh": "fd270efc931e8f3a41088e0642c7ad3a7b38ad31",
@@ -62,6 +62,7 @@
     "refs/heads/syncwheel/draft/ccp011-ownership-supersession": "23d0759a31f517822e9683cb3bc2dfe96869a094",
     "refs/heads/syncwheel/draft/durable-legacy-retirement": "1eaf88b8ea5660aba028508e44f1a404094218b4",
     "refs/heads/syncwheel/draft/fleet-qualified-state-key-migration": "9e14773dec24c00f19734379efda777d16a90821",
+    "refs/heads/syncwheel/draft/focused-lock-dependency-provenance": "74df9e4d4984b69acdc3ef90b5ec097a4a8ea58e",
     "refs/heads/syncwheel/draft/legacy-fleet-target-recovery": "baa8ed2fdcf44ce7cf68224765fe64ffb444b0d2",
     "refs/heads/syncwheel/draft/legacy-graph-only-recovery": "64ffea77da70ea5e7962dafe7b868cebaf542d86",
     "refs/heads/syncwheel/draft/legacy-recovery-report": "6ddef4f72c6083f332b0882fab84c6331e83f9f3",
@@ -75,7 +76,7 @@
     "refs/heads/syncwheel/draft/stable-legacy-state-recovery": "0e5e5ff28ff1e042e0d321d848abb7f7d11b2437"
   },
   "coordination_id": "default",
-  "created_at": "2026-12-04T14:54:07+00:00",
+  "created_at": "2026-12-04T23:23:37+00:00",
   "installation_id": "e83434d1-e09b-4dd1-8bdf-a5f7970573c6",
   "managed_refs": {
     "refs/heads/branch/agentwheel-resolver-selection-refresh": "4f526d30c8dd48349aaca007014b10080c21493c",
@@ -164,6 +165,7 @@
     "refs/heads/syncwheel/draft/ccp011-ownership-supersession": "61b596210b4c03a250e70f2878886cc1fc4ef457",
     "refs/heads/syncwheel/draft/durable-legacy-retirement": "930a61cb60dcd96549fcf3ec7612cca05651f371",
     "refs/heads/syncwheel/draft/fleet-qualified-state-key-migration": "b56a6d553e0ea31175e6219a1fd03891ed8080a5",
+    "refs/heads/syncwheel/draft/focused-lock-dependency-provenance": "22add20005e19549907181d4d270dfdf17334c8e",
     "refs/heads/syncwheel/draft/focused-skill-graph-preservation": "441197b61b73b12f51215b5e3e49a60d7254c2ed",
     "refs/heads/syncwheel/draft/legacy-fleet-target-recovery": "390300337547f05c60f48439b5c1656f5d256e69",
     "refs/heads/syncwheel/draft/legacy-graph-lock-admission": "973ab382ad4b3d9c63f484449e580f7feb09bbe6",
@@ -217,7 +219,8 @@
         "cas-block-hash",
         "json-contribution-retirement",
         "openclaw-key-ownership-rehome",
-        "session-lifecycle-owner-retirement"
+        "session-lifecycle-owner-retirement",
+        "focused-lock-dependency-provenance"
       ],
       "strategy": "cherry-pick"
     },
@@ -402,16 +405,25 @@
         "id": "session-lifecycle-owner-retirement",
         "integration_branch": "main-integration",
         "target_branch": "main"
+      },
+      {
+        "base": "22add20005e19549907181d4d270dfdf17334c8e",
+        "branch": "syncwheel/draft/focused-lock-dependency-provenance",
+        "commits": [],
+        "id": "focused-lock-dependency-provenance",
+        "integration_branch": "main-integration",
+        "state": "draft",
+        "target_branch": "main"
       }
     ],
     "version": 2
   },
   "manifest_digest": "e759efab3dc654bd21c2556fd3ef08f67a42eda337137f7300e652bbdc5bf91f",
-  "operation_token": "2d4fe05f-a905-494d-aa26-d8c68b0bd5eb",
-  "parent_state": "ce48db093e5b67c2b72f4295a22b08172e9befcd",
+  "operation_token": "4ae9f811-1a08-4fa9-84fd-10e4794663f7",
+  "parent_state": "38e43b70f0c4bac6ea19b545b98e5a3ffc4c7f62",
   "projection_status": "partial",
-  "publication_id": "22ee3142-0d8a-4f54-9f9b-b82110f4b2a0",
-  "publication_scope": "stack:session-lifecycle-owner-retirement",
+  "publication_id": "1db70a92-00d9-4bfa-b3c2-cab560b24227",
+  "publication_scope": "create:focused-lock-dependency-provenance",
   "schema_version": 5,
   "syncwheel_version": "0.53.18",
   "tombstones": [

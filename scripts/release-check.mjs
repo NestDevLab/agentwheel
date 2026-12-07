@@ -88,7 +88,9 @@ for (const marker of siteVersionMarkers) {
 }
 
 const changelogSectionsFound = changelogSections(await readText("CHANGELOG.md"));
-const firstSection = changelogSectionsFound[0];
+const firstSection = changelogSectionsFound[0]?.heading === "Unreleased"
+  ? changelogSectionsFound[1]
+  : changelogSectionsFound[0];
 if (!firstSection) {
   errors.push("CHANGELOG.md has no level-two release section");
 } else {

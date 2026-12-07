@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parse, printParseErrorCode, type ParseError } from "jsonc-parser";
 import { z } from "zod";
-import { artifactFormatSchema, artifactTypeSchema, packageAssetSchema, packageComposeEntrySchema, packageCompositionRuleSchema, packageItemRequireSchema, packageItemSuggestSchema, packageSupersedesEntrySchema } from "./artifact.js";
+import { artifactFormatSchema, artifactTypeSchema, jsonSettingsUnsetSchema, packageAssetSchema, packageComposeEntrySchema, packageCompositionRuleSchema, packageItemRequireSchema, packageItemSuggestSchema, packageSupersedesEntrySchema } from "./artifact.js";
 import { pathExists } from "../utils/fs.js";
 
 const legacyArtifactTypeSchema = z.enum([
@@ -62,6 +62,9 @@ export const packageProvideSchema = packageProvideBaseSchema.extend({
   type: artifactTypeSchema,
   runtimes: runtimeListSchema.optional(),
   items: z.record(z.string().min(1), packageItemSchema).optional(),
+  unset: jsonSettingsUnsetSchema.optional(),
+}).refine((provide) => provide.unset === undefined || provide.type === "settings", {
+  path: ["unset"], message: "Unset is only supported for settings",
 });
 
 export const packageManifestV1Schema = z.object({
@@ -199,7 +202,7 @@ function v1OpenPackViolations(manifest: Record<string, unknown>): string[] {
   for (const [index, provide] of provides.entries()) {
     if (!isRecord(provide)) continue;
     if (provide.type === "fragments") violations.push(`provides[${index}].type=fragments`);
-    for (const key of ["format", "items", "compose", "runtimes"]) {
+    for (const key of ["format", "items", "compose", "runtimes", "unset"]) {
       if (Object.prototype.hasOwnProperty.call(provide, key)) violations.push(`provides[${index}].${key}`);
     }
   }

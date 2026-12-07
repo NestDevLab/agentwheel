@@ -25,7 +25,7 @@ export function parseOpenClawJsonMergeSource(content: string): JsonValue {
   return normalizeOpenClawConfig(JSON.parse(content) as JsonValue);
 }
 
-function mergeOpenClawJson(base: JsonValue, incoming: JsonValue, path: string[] = []): JsonValue {
+export function mergeOpenClawJson(base: JsonValue, incoming: JsonValue, path: string[] = []): JsonValue {
   if (isMcpServerCodexAgentsPath(path) && Array.isArray(incoming)) {
     return incoming;
   }

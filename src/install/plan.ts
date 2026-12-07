@@ -1,4 +1,12 @@
 import { assertJsonKeyOwnershipInventory, planJsonKeyChange, type JsonKeyClaim } from "./json-key-ownership.js";
+import { jsonFileHash } from "./json-key-ownership.js";
+import {
+  forgetSettingsPaths, isJsonSettingsStrategy, isPrefix, parseJsonSettings, planSettingsUnset,
+  readJsonSettingsSource, recordJsonSettingsWrite, renderJsonSettings,
+  type JsonSettingsState, type JsonSettingsStrategy, type JsonSettingsUnset,
+} from "./json-settings.js";
+import { listInstallManifests } from "./manifest.js";
+import { stateKeyFor } from "./paths.js";
 import { basename, join, relative } from "node:path";
 import {
   defaultInstallationType,
@@ -65,6 +73,11 @@ export interface InstallOperation {
   mergeStrategy?: "json-deep" | "openclaw-json-deep" | "openclaw-json-keys" | "yaml-deep" | "codex-toml-mcp";
   mergeRemoval?: MergeRemoval;
   mergeCreatedDestination?: boolean;
+  unsetPaths?: string[];
+  unset?: JsonSettingsUnset[];
+  jsonSettings?: JsonSettingsState;
+  jsonSettingsResultHash?: string;
+  jsonSettingsRemovalParents?: string[][];
   keyOwnership?: JsonKeyClaim[];
   keyMigration?: InstallManifestEntry["keyMigration"];
   keyRelease?: JsonKeyClaim[];
@@ -178,6 +191,67 @@ export async function createInstallPlan(
   await addProgrammaticOperations(desired, adapter, installRoot);
 
   return createPlanFromOperations(desired, adapter, installRoot, manifest, transport, { ...options, installationType, runtimeStateRevision });
+}
+
+async function planJsonSettings(
+  op: InstallOperation & { mergeStrategy: JsonSettingsStrategy },
+  existing: PlanningManifestEntry | undefined,
+  content: string | undefined,
+  mergeRemoval: MergeRemoval,
+  otherOwner: boolean,
+  options: CombinedInstallPlanOptions,
+): Promise<InstallOperation> {
+  const currentHash = content === undefined ? undefined : jsonFileHash(content);
+  const current = parseJsonSettings(content);
+  const source = await readJsonSettingsSource(op.sourcePath!, op.mergeStrategy);
+  const sameArtifact = existing?.mergeStrategy === op.mergeStrategy
+    && operationMatchesManifestEntry(op, existing) && existing.packageName === op.packageName;
+  const previous = sameArtifact ? existing : undefined;
+  const state = previous?.jsonSettings ?? {
+    written: previous?.hash === currentHash ? previous?.mergeRemoval ?? {} : {},
+    createdParents: [],
+  };
+  const unset = op.unsetPaths?.length
+    ? planSettingsUnset(op.unsetPaths, current, source, state.written, state.createdParents, otherOwner)
+    : undefined;
+  const metadata = { ...op, unset, currentHash, manifestHash: existing?.hash };
+  if (unset?.some((item) => item.action === "conflict")) {
+    return { ...metadata, action: "conflict", reason: "JSON settings unset conflict" };
+  }
+
+  const paths = unset?.map((item) => item.path.split(".")) ?? [];
+  const removals = unset?.filter((item) => item.action === "remove").map((item) => item.path.split(".")) ?? [];
+  const mergeCreatedDestination = content === undefined ? true
+    : paths.length ? false : existing?.mergeCreatedDestination;
+  if (paths.length) mergeRemoval = forgetSettingsPaths(mergeRemoval, paths);
+  if (content !== undefined && existing?.sourceHash === op.desiredHash && !options.forceDrift && !removals.length) {
+    return {
+      ...metadata, action: "skip", reason: "merged source already up to date", mergeCreatedDestination,
+      mergeRemoval: paths.length ? mergeRemoval : existing?.mergeRemoval,
+      jsonSettings: paths.length
+        ? { ...state, written: forgetSettingsPaths(state.written, paths) }
+        : previous?.jsonSettings,
+    };
+  }
+  const rendered = renderJsonSettings(content, source, op.mergeStrategy, removals, state.createdParents, Boolean(paths.length));
+  const forgotten = [...paths, ...rendered.pruned];
+  const nextState = {
+    written: forgetSettingsPaths(state.written, forgotten),
+    createdParents: state.createdParents.filter((parent) => !forgotten.some((path) => isPrefix(path, parent))),
+  };
+  const resultHash = jsonFileHash(rendered.content);
+  const bytesUnchanged = paths.length > 0 && currentHash === resultHash;
+  return {
+    ...metadata,
+    action: bytesUnchanged ? "skip" : content === undefined ? "create" : "update",
+    reason: bytesUnchanged ? "merged source already up to date" : removals.length ? "unset recorded JSON settings" : content === undefined ? "merge destination missing"
+      : existing ? "merge source changed" : "merge into existing destination",
+    mergeRemoval,
+    mergeCreatedDestination,
+    jsonSettings: bytesUnchanged ? nextState : recordJsonSettingsWrite(nextState, current, source, rendered.settings),
+    jsonSettingsResultHash: bytesUnchanged ? undefined : resultHash,
+    jsonSettingsRemovalParents: state.createdParents,
+  };
 }
 
 async function renderPlanArtifacts(bundle: StagedBundle, adapter: AdapterConfig): Promise<Artifact[]> {
@@ -301,10 +375,10 @@ async function createPlanFromOperations(
         }
       }
       const incompleteMergeOwnership = existing
-        && existing.mergeStrategy
+        && existing.mergeStrategy && !existing.jsonSettings
         && !("mergeCreatedDestination" in existing && existing.mergeCreatedDestination === true)
         && !("mergeRemoval" in existing && hasMergeRemovalContent(existing.mergeRemoval));
-      const adoptExisting = exists
+      const adoptExisting = exists && !op.unsetPaths?.length
         && (incompleteMergeOwnership || (!existing && options.forceConflict === true));
       let mergeRemoval: MergeRemoval;
       try {
@@ -325,6 +399,18 @@ async function createPlanFromOperations(
       if (existing && "mergeRemoval" in existing && existing.mergeRemoval) {
         mergeRemoval = combineMergeRemovals(existing.mergeRemoval, mergeRemoval);
       }
+      if (op.artifactType === "settings" && isJsonSettingsStrategy(op.mergeStrategy)
+        && (!adoptExisting || op.unsetPaths?.length)) {
+        const scopeKey = stateKeyFor(adapter.name, { installationType, stateKey: options.stateKey });
+        const otherOwner = Boolean(op.unsetPaths?.length) && currentContent !== undefined
+          && (await listInstallManifests(targetRoot, undefined, transport)).some(({ stateKey, manifest }) =>
+            stateKey !== scopeKey && stateKey !== options.stateMigration?.fromStateKey
+            && manifest.entries.some((entry) => entry.path === op.relativeDestPath));
+        operations.push(await planJsonSettings(
+          { ...op, mergeStrategy: op.mergeStrategy }, existing, currentContent, mergeRemoval, otherOwner, options,
+        ));
+        continue;
+      }
       if (!exists) {
         operations.push({ ...op, action: "create", mergeRemoval, mergeCreatedDestination: true, reason: "merge destination missing" });
         continue;
@@ -337,6 +423,7 @@ async function createPlanFromOperations(
           mergeCreatedDestination: existing?.mergeCreatedDestination,
           currentHash,
           manifestHash: existing?.hash,
+          jsonSettings: existing?.jsonSettings,
           exactMergeAdoption: true,
           reason: existing
             ? "repairing exact incomplete merge ownership"
@@ -909,7 +996,7 @@ function operationMetadataFromDesired(artifact: Artifact, meta: DesiredEntryMeta
 
 function operationMetadataFromEntry(entry: PlanningManifestEntry): Pick<
   InstallOperation,
-  "installName" | "logicalSelector" | "graphNodeId" | "dependencyRole" | "owners" | "workspaceOwner" | "graphLockDigest" | "mergeRemoval" | "mergeCreatedDestination" | "keyOwnership" | "keyMigration"
+  "installName" | "logicalSelector" | "graphNodeId" | "dependencyRole" | "owners" | "workspaceOwner" | "graphLockDigest" | "mergeRemoval" | "jsonSettings" | "mergeCreatedDestination" | "keyOwnership" | "keyMigration"
 > {
   if ("owners" in entry) {
     return {
@@ -921,6 +1008,7 @@ function operationMetadataFromEntry(entry: PlanningManifestEntry): Pick<
       workspaceOwner: entry.workspaceOwner,
       graphLockDigest: entry.graphLockDigest,
       mergeRemoval: entry.mergeRemoval,
+      jsonSettings: entry.jsonSettings,
       mergeCreatedDestination: entry.mergeCreatedDestination,
       keyOwnership: entry.keyOwnership,
       keyMigration: entry.keyMigration,
@@ -1047,6 +1135,10 @@ async function operationForArtifact(artifact: Artifact, adapter: AdapterConfig, 
     };
   }
 
+  if (artifact.unset?.length && (artifact.type !== "settings" || !isJsonSettingsStrategy(target.merge))) {
+    throw new Error("Unset requires an artifact installed as merged JSON settings.");
+  }
+
   const destPath = artifact.type === "instructions" || artifact.type === "settings" || isFileTarget(target.dest)
     ? join(targetRoot, target.dest)
     : join(targetRoot, target.dest, installName);
@@ -1064,6 +1156,7 @@ async function operationForArtifact(artifact: Artifact, adapter: AdapterConfig, 
     channel: artifact.channel ?? "managed",
     packageName: artifact.packageName,
     mergeStrategy: target.merge,
+    unsetPaths: artifact.unset,
     mode: target.mode,
     composedFrom: metadata.composedFrom,
     ...metadata,

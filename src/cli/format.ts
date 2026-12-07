@@ -36,6 +36,10 @@ export function formatPlan(plan: InstallPlan): string {
     const command = formatSemanticCommandSuffix(operation);
     const blocked = operation.blockedReason ? `; ${operation.blockedReason}` : "";
     lines.push(`${labels[operation.action].padEnd(8)} ${channelLabels[operation.channel].padEnd(8)} ${operation.artifactType}/${operation.artifactName} ${source}${operation.relativeDestPath} (${operation.reason}${blocked})${command}`);
+    for (const item of operation.unset ?? []) {
+      const current = item.current === undefined ? "<missing>" : JSON.stringify(item.current);
+      lines.push(`         UNSET ${item.action.toUpperCase()} ${item.path} = ${current}${item.reason ? ` (${item.reason})` : ""}`);
+    }
   }
   const summary = summarizePlan(plan);
   lines.push(
@@ -85,6 +89,7 @@ export interface PlanReportOperation {
   graphNodeId: string | null;
   dependencyRole: InstallOperation["dependencyRole"] | null;
   blockedReason: string | null;
+  unset?: InstallOperation["unset"];
 }
 
 export function planReport(targets: PlanReportTarget[], warnings: string[] = [], applied = false): PlanReport {
@@ -142,6 +147,7 @@ function planReportOperation(operation: InstallOperation): PlanReportOperation {
     graphNodeId: operation.graphNodeId ?? null,
     dependencyRole: operation.dependencyRole ?? null,
     blockedReason: operation.blockedReason ?? null,
+    ...(operation.unset ? { unset: operation.unset } : {}),
   };
 }
 
@@ -248,6 +254,7 @@ export function graphPlanReport(result: GraphSourcePlanResult) {
         graphNodeId: operation.graphNodeId,
         reason: operation.reason,
         blockedReason: operation.blockedReason,
+        ...(operation.unset ? { unset: operation.unset } : {}),
       })),
     },
   };

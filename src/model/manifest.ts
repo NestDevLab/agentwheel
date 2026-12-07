@@ -42,6 +42,10 @@ export const manifestEntryV1Schema = z.object({
   mergeStrategy: z.enum(["json-deep", "openclaw-json-deep", "openclaw-json-keys", "yaml-deep", "codex-toml-mcp"]).optional(),
   mergeRemoval: mergeRemovalSchema.optional(),
   mergeCreatedDestination: z.boolean().optional(),
+  jsonSettings: z.object({
+    written: mergeRemovalSchema,
+    createdParents: z.array(z.array(z.string().min(1)).min(1)),
+  }).optional(),
   keyOwnership: z.array(z.object({
     path: z.array(z.string().min(1)).min(1),
     value: mergeValueSchema,

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Add declarative `unset` for merged JSON settings, with value checks and per-path dry-run output.
+
 ## 0.25.1
 
 - Bind Codex subagent reconciliation to verified native maintenance storage for fleets with tracked Syncwheel metadata.

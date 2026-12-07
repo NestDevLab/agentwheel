@@ -1,6 +1,6 @@
 {
   "changed_refs": {
-    "refs/heads/pr/declarative-json-unset": "51123ec0351d47c08e9a63ccdb9d8d7da7715972"
+    "refs/heads/pr/declarative-json-unset": "7c06e8447fa92030e972739141db3cc13eae589c"
   },
   "claims": {
     "refs/heads/branch/agentwheel-resolver-selection-refresh": "fd270efc931e8f3a41088e0642c7ad3a7b38ad31",
@@ -13,7 +13,7 @@
     "refs/heads/pr/adopt-legacy-managed-block-0212": "d40018b6c14655a8ef9e1aba26cae7483ce1dcb0",
     "refs/heads/pr/aw-ownership-adopt-legacy": "96791821bea1b8481437e3382fe1ea445801a181",
     "refs/heads/pr/cas-block-hash": "b593af0a768c954eb70208c2d1e280ad8d0bf1ed",
-    "refs/heads/pr/declarative-json-unset": "1acbf3bd80301793f068f1bce56e8ad0287b2730",
+    "refs/heads/pr/declarative-json-unset": "322f3745d2fe1e815ef0cdd08e022e98c1394d7f",
     "refs/heads/pr/dogfood-profile-recovery": "bd98c5aa4f0ccd2d8bd5e3ed9efdccf44fd9e1ad",
     "refs/heads/pr/durable-legacy-retirement": "21d1b43bdbc77c94e205f35a66057b8037e90ab3",
     "refs/heads/pr/fleet-policy-audited-handoff": "c61ecc8032e0aeb17047cad17e7109942b63c75e",
@@ -77,7 +77,7 @@
     "refs/heads/syncwheel/draft/stable-legacy-state-recovery": "0e5e5ff28ff1e042e0d321d848abb7f7d11b2437"
   },
   "coordination_id": "default",
-  "created_at": "2026-12-07T07:52:39+00:00",
+  "created_at": "2026-12-07T08:03:17+00:00",
   "installation_id": "e83434d1-e09b-4dd1-8bdf-a5f7970573c6",
   "managed_refs": {
     "refs/heads/branch/agentwheel-resolver-selection-refresh": "4f526d30c8dd48349aaca007014b10080c21493c",
@@ -101,7 +101,7 @@
     "refs/heads/pr/amf-merge-adoption": "502b70a2f74d4318075228a47f432aede3166af1",
     "refs/heads/pr/aw-ownership-adopt-legacy": "6fd21adcb62da1c5e634e6b27f1c84735a284eac",
     "refs/heads/pr/cas-block-hash": "927605efd52123a314475814623fcc96ab67a9cb",
-    "refs/heads/pr/declarative-json-unset": "51123ec0351d47c08e9a63ccdb9d8d7da7715972",
+    "refs/heads/pr/declarative-json-unset": "7c06e8447fa92030e972739141db3cc13eae589c",
     "refs/heads/pr/dogfood-profile-recovery": "fc8de2d9f6a503c6c78cbbe74e94536ab0c1d620",
     "refs/heads/pr/durable-legacy-retirement": "930a61cb60dcd96549fcf3ec7612cca05651f371",
     "refs/heads/pr/fleet-policy-audited-handoff": "2f69bdd762e296dbfdae70ea8f2ac301f1c54587",
@@ -418,7 +418,8 @@
         "commits": [
           "e4fd1a0565f5ba459c96382cd92e8d09270f6f06",
           "32c0822f9fc4bf066a2b10d00be92992ad9aa93f",
-          "51123ec0351d47c08e9a63ccdb9d8d7da7715972"
+          "51123ec0351d47c08e9a63ccdb9d8d7da7715972",
+          "7c06e8447fa92030e972739141db3cc13eae589c"
         ],
         "id": "declarative-json-unset",
         "integration_branch": "main-integration",
@@ -428,10 +429,10 @@
     "version": 2
   },
   "manifest_digest": "e759efab3dc654bd21c2556fd3ef08f67a42eda337137f7300e652bbdc5bf91f",
-  "operation_token": "00fc6586-afa0-49dd-8159-106c599d720e",
-  "parent_state": "f2bd2b515ebfd89aadff95456ed8fd834db148e4",
+  "operation_token": "e6a13b1d-e48d-428a-97cb-f727cc818ec5",
+  "parent_state": "ddc7fa0c2eafc4f2d43890bcb65d08708a8c39e4",
   "projection_status": "partial",
-  "publication_id": "107a5557-e728-4beb-89f5-33fc205f9069",
+  "publication_id": "fa93d0c4-7a83-4325-b29e-4764e1479a79",
   "publication_scope": "compose-stack:declarative-json-unset",
   "schema_version": 5,
   "syncwheel_version": "0.53.11",

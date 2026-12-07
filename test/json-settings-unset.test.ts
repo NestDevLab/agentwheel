@@ -135,11 +135,11 @@ describe("declarative JSON settings unset", () => {
     expect(await readFile(settings, "utf8")).toBe('{"unrelated":true,"keep":2}\n');
   });
 
-  it("forgets creation ownership of a manually removed parent", async () => {
+  it.each(["env", "env.old"])("forgets a manually removed parent when unsetting %s", async (path) => {
     await install({ first: true, env: { old: true } });
     await install({ first: true });
     await writeFile(settings, '{"first":true}\n');
-    await install({ first: true }, ["env"]);
+    await install({ first: true }, [path]);
     await writeFile(settings, '{"first":true,"env":{}}\n');
     await install({ first: true, env: { latest: true } });
     await install({ first: true }, ["env.latest"]);

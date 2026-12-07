@@ -122,6 +122,13 @@ export function renderJsonSettings(
   return { content: rendered, settings: merged, pruned };
 }
 
+export function retainSettingsParents(parents: string[][], settings: MergeRemoval): string[][] {
+  return parents.filter((path) => {
+    const { value } = readPath(settings, path);
+    return value !== undefined && isRecord(value);
+  });
+}
+
 export function recordJsonSettingsWrite(
   previous: JsonSettingsState,
   before: MergeRemoval,
@@ -129,10 +136,7 @@ export function recordJsonSettingsWrite(
   merged: MergeRemoval,
   strategy: JsonSettingsStrategy,
 ): JsonSettingsState {
-  const createdParents = previous.createdParents.filter((path) => {
-    const { value } = readPath(merged, path);
-    return value !== undefined && isRecord(value);
-  });
+  const createdParents = retainSettingsParents(previous.createdParents, merged);
   const written = recordWrites(previous.written, before, source, merged, [], createdParents, strategy);
   return { written, createdParents };
 }

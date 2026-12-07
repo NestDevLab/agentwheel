@@ -2,7 +2,7 @@ import { assertJsonKeyOwnershipInventory, planJsonKeyChange, type JsonKeyClaim }
 import { jsonFileHash } from "./json-key-ownership.js";
 import {
   forgetSettingsPaths, isJsonSettingsStrategy, isPrefix, parseJsonSettings, planSettingsUnset,
-  readJsonSettingsSource, recordJsonSettingsWrite, renderJsonSettings,
+  readJsonSettingsSource, recordJsonSettingsWrite, renderJsonSettings, retainSettingsParents,
   type JsonSettingsState, type JsonSettingsStrategy, type JsonSettingsUnset,
 } from "./json-settings.js";
 import { listInstallManifests } from "./manifest.js";
@@ -207,9 +207,10 @@ async function planJsonSettings(
   const sameArtifact = existing?.mergeStrategy === op.mergeStrategy
     && operationMatchesManifestEntry(op, existing) && existing.packageName === op.packageName;
   const previous = sameArtifact ? existing : undefined;
-  const state = previous?.jsonSettings ?? {
-    written: previous?.hash === currentHash ? previous?.mergeRemoval ?? {} : {},
-    createdParents: [],
+  const state = {
+    written: previous?.jsonSettings?.written
+      ?? (previous?.hash === currentHash ? previous?.mergeRemoval ?? {} : {}),
+    createdParents: retainSettingsParents(previous?.jsonSettings?.createdParents ?? [], current),
   };
   const unset = op.unsetPaths?.length
     ? planSettingsUnset(op.unsetPaths, current, source, state.written, state.createdParents, otherOwner)
@@ -228,7 +229,7 @@ async function planJsonSettings(
     return {
       ...metadata, action: "skip", reason: "merged source already up to date", mergeCreatedDestination,
       mergeRemoval: paths.length ? mergeRemoval : existing?.mergeRemoval,
-      jsonSettings: paths.length ? forgetJsonSettingsPaths(state, paths) : previous?.jsonSettings,
+      jsonSettings: paths.length ? forgetJsonSettingsPaths(state, paths) : previous?.jsonSettings && state,
     };
   }
   const rendered = renderJsonSettings(content, source, op.mergeStrategy, removals, state.createdParents, Boolean(paths.length));

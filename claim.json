@@ -1,0 +1,11 @@
+{
+  "changed_refs": [
+    "refs/heads/pr/release-0-26-0"
+  ],
+  "claimed_at": "2026-12-07T13:26:15+00:00",
+  "coordination_id": "default",
+  "operation_token": "3b4d7a33-3048-4e5a-893a-4a3d62c428a6",
+  "publication_scope": "compose-stack:agentwheel-release-0-26-0",
+  "source_ref": "refs/heads/pr/release-0-26-0",
+  "syncwheel_version": "0.53.11"
+}

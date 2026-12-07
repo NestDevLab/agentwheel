@@ -2,7 +2,7 @@ import { assertJsonKeyOwnershipInventory, assertOwnedJsonKeys, jsonFileHash, ren
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { declareMutationPath } from "../mutation/declarations.js";
-import { chmod, link, lstat, mkdir, mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, link, lstat, mkdir, mkdtemp, open, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -14,11 +14,12 @@ import type { TargetTransport } from "../transport/index.js";
 import { createOpenClawCapabilityDetector, openClawPluginInstallCommand } from "../targets/plugins/openclaw.js";
 import { assertRunAsPlanSupported } from "../transport/run-as-policy.js";
 import { mergeJsonFile } from "./json-merge.js";
+import { isJsonSettingsStrategy, readJsonSettingsSource, renderJsonSettings } from "./json-settings.js";
 import { mergeOpenClawJsonFile } from "./openclaw-json-merge.js";
 import { canonicalInstallManifestJson, computeInstallManifestInventoryRevision, computeSourceLockRevision, listInstallManifests, readInstallManifest, readSourceLock, removeStateFiles, withManifestRevision, writeInstallManifest, writeSourceLock } from "./manifest.js";
 import type { InstallOperation, InstallPlan } from "./plan.js";
 import { assertOperationContained } from "./path-safety.js";
-import { installManifestPath, metadataDir } from "./paths.js";
+import { installManifestPath, metadataDir, stateKeyFor } from "./paths.js";
 import {
   acquireApplyLock,
   applyJournalPath,
@@ -168,6 +169,10 @@ export async function recoverPendingApply(
         continue;
       }
 
+      if (operation.unset?.length) {
+        await readPlannedSettings(operation, transport);
+        await assertUnsetDestinationOwner(operation, targetRoot, adapter, scope, transport, journal.stateRemoveKey);
+      }
       if (operationNeedsSource(operation) && operation.sourcePath && !(await localPathExists(operation.sourcePath))) {
         await rollbackStartedOperations(journal, transport);
         await removeApplyJournal(targetRoot, adapter, transport, scope, journal);
@@ -250,6 +255,16 @@ async function applyPlanTransactionally(
     await assertBaseRevision(plan, transport);
     await assertTargetStateFilePreconditions(plan, transport, options.graphLock?.path);
     await assertStateMigrationPreconditions(plan, transport);
+    for (const operation of plan.operations) {
+      if (!operation.unset?.length && !operation.jsonSettingsResultHash) continue;
+      await assertOperationContained(operation, plan.targetRoot);
+      const settings = await readPlannedSettings(operation, transport);
+      if (operation.action === "skip" && settings !== undefined && operation.mergeStrategy
+        && hasMergeRemovalContent(operation.mergeRemoval)) {
+        assertManagedMergeContribution(operation.mergeRemoval!, operation.mergeStrategy, settings);
+      }
+      await assertUnsetDestinationOwner(operation, plan.targetRoot, plan.adapter, scope, transport, plan.stateMigration?.fromStateKey);
+    }
     const now = new Date().toISOString();
     const graphLockDigest = options.graphLockDigest ?? plan.graphLockDigest;
     const mutation = mutationMetadataForApplyJournal();
@@ -814,6 +829,8 @@ async function applyOperation(
     }
     if (operation.keyOwnership) {
       await applyOwnedJsonKeys(operation, transport);
+    } else if (operation.jsonSettingsResultHash) {
+      await applyJsonSettings(operation, transport);
     } else if (operation.mergeStrategy === "json-deep") {
       await mergeWithTransport(operation.sourcePath, operation.destPath, transport, mergeJsonFile);
     } else if (operation.mergeStrategy === "openclaw-json-deep") {
@@ -844,6 +861,7 @@ async function applyOperation(
       throw new Error(`Invalid skip operation missing hash: ${operation.relativeDestPath}`);
     }
     let verifiedCurrentHash = operation.currentHash;
+    const plannedSettings = operation.unset?.length ? await readPlannedSettings(operation, transport) : undefined;
     if (operation.mode === managedInstructionBlockMode) {
       const selector = managedInstructionSelector(operation.logicalSelector, operation.artifactType, operation.artifactName);
       if (!(await managedInstructionBlockLanded(operation.destPath, selector, operation.desiredHash, transport))) {
@@ -862,7 +880,7 @@ async function applyOperation(
         || operation.reason === "force adopting exact unmanaged merge contribution"
         || operation.reason === "repairing exact incomplete merge ownership";
       const verify = exactAdoption ? assertExactMergeContribution : assertManagedMergeContribution;
-      verify(operation.mergeRemoval!, operation.mergeStrategy, await transport.readFile(operation.destPath));
+      verify(operation.mergeRemoval!, operation.mergeStrategy, plannedSettings ?? await transport.readFile(operation.destPath));
       verifiedCurrentHash = await transport.hashPath(operation.destPath);
     } else if (!operation.semanticPlugin && !operation.programmaticOperation) {
       if (!(await transport.pathExists(operation.destPath))) {
@@ -1258,6 +1276,7 @@ function manifestEntryForOperation(
     executed: values.executed ?? operation.execute,
     mergeStrategy: operation.mergeStrategy,
     mergeRemoval: operation.mergeRemoval,
+    jsonSettings: operation.jsonSettings,
     mergeCreatedDestination: operation.mergeCreatedDestination,
     keyOwnership: operation.keyOwnership,
     keyMigration: operation.keyMigration,
@@ -1386,6 +1405,10 @@ function operationNeedsSource(operation: InstallOperation): boolean {
 }
 
 async function operationLanded(operation: InstallOperation, transport: TargetTransport): Promise<boolean> {
+  if (operation.jsonSettingsResultHash) {
+    return await transport.pathExists(operation.destPath)
+      && jsonFileHash(await transport.readFile(operation.destPath)) === operation.jsonSettingsResultHash;
+  }
   if (operation.keyResultHash) {
     return await transport.pathExists(operation.destPath)
       && await transport.hashPath(operation.destPath) === operation.keyResultHash;
@@ -1476,6 +1499,71 @@ async function removeMergeWithTransport(destPath: string, strategy: NonNullable<
     await removeMergeContribution(localDest, strategy, removal);
     await transport.atomicCopy(localDest, destPath, "file");
   } finally { await rm(tempRoot, { recursive: true, force: true }); }
+}
+
+async function readPlannedSettings(operation: InstallOperation, transport: TargetTransport): Promise<string | undefined> {
+  const before = await transport.pathExists(operation.destPath) ? await transport.readFile(operation.destPath) : undefined;
+  if ((before === undefined ? undefined : jsonFileHash(before)) !== operation.currentHash) {
+    throw new Error(`JSON settings changed after planning: ${operation.relativeDestPath}`);
+  }
+  return before;
+}
+
+async function assertUnsetDestinationOwner(
+  operation: InstallOperation, targetRoot: string, adapter: string,
+  scope: { installationType?: string; stateKey?: string }, transport: TargetTransport, migratingStateKey?: string,
+): Promise<void> {
+  if (!operation.unset?.some((item) => item.action === "remove")) return;
+  const ownStateKey = stateKeyFor(adapter, scope);
+  const inventory = await listInstallManifests(targetRoot, undefined, transport);
+  if (inventory.some(({ stateKey, manifest }) => stateKey !== ownStateKey && stateKey !== migratingStateKey
+    && manifest.entries.some((entry) => entry.path === operation.relativeDestPath))) {
+    throw new Error(`Another install state claims the JSON settings destination: ${operation.relativeDestPath}`);
+  }
+}
+
+async function applyJsonSettings(operation: InstallOperation, transport: TargetTransport): Promise<void> {
+  if (!operation.sourcePath || !isJsonSettingsStrategy(operation.mergeStrategy)) {
+    throw new Error("Missing JSON settings source or merge strategy.");
+  }
+  const before = await readPlannedSettings(operation, transport);
+  const source = await readJsonSettingsSource(operation.sourcePath, operation.mergeStrategy);
+  const removals = operation.unset?.filter((item) => item.action === "remove").map((item) => item.path.split(".")) ?? [];
+  const rendered = renderJsonSettings(
+    before, source, operation.mergeStrategy, removals, operation.jsonSettingsRemovalParents ?? [], Boolean(operation.unset?.length),
+  );
+  if (jsonFileHash(rendered.content) !== operation.jsonSettingsResultHash) {
+    throw new Error("JSON settings result changed after planning.");
+  }
+  const recheck = async () => { await readPlannedSettings(operation, transport); };
+  if (operation.mergeStrategy === "openclaw-json-deep") {
+    await writeValidatedOpenClawConfig(operation.destPath, transport,
+      (path) => writeFile(path, rendered.content, { encoding: "utf8", mode: 0o600 }), recheck);
+    return;
+  }
+  if (transport.kind === "local") {
+    await mkdir(dirname(operation.destPath), { recursive: true });
+    const path = `${operation.destPath}.tmp-${randomUUID()}`;
+    const mode = before === undefined ? 0o600 : (await lstat(operation.destPath)).mode & 0o777;
+    try {
+      await writeFile(path, rendered.content, { encoding: "utf8", mode, flag: "wx" });
+      await chmod(path, mode);
+      await recheck();
+      await rename(path, operation.destPath);
+    } finally {
+      await rm(path, { force: true });
+    }
+    return;
+  }
+  const root = await mkdtemp(join(tmpdir(), "agentwheel-json-settings-"));
+  try {
+    const path = join(root, "settings.json");
+    await writeFile(path, rendered.content, { encoding: "utf8", mode: 0o600 });
+    await recheck();
+    await transport.atomicCopy(path, operation.destPath, "file", operation.jsonSettingsResultHash);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 }
 
 async function applyOwnedJsonKeys(operation: InstallOperation, transport: TargetTransport): Promise<void> {

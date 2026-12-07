@@ -25,7 +25,7 @@ export function parseOpenClawJsonMergeSource(content: string): JsonValue {
   return normalizeOpenClawConfig(JSON.parse(content) as JsonValue);
 }
 
-function mergeOpenClawJson(base: JsonValue, incoming: JsonValue, path: string[] = []): JsonValue {
+export function mergeOpenClawJson(base: JsonValue, incoming: JsonValue, path: string[] = []): JsonValue {
   if (isMcpServerCodexAgentsPath(path) && Array.isArray(incoming)) {
     return incoming;
   }
@@ -48,7 +48,7 @@ function mergeOpenClawJson(base: JsonValue, incoming: JsonValue, path: string[] 
   return incoming;
 }
 
-function isMcpServerCodexAgentsPath(path: string[]): boolean {
+export function isMcpServerCodexAgentsPath(path: string[]): boolean {
   return path.length === 5 && path[0] === "mcp" && path[1] === "servers" && path[3] === "codex" && path[4] === "agents";
 }
 

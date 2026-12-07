@@ -88,6 +88,19 @@ export const composedFromEntrySchema = z.object({
 });
 export type ComposedFromEntry = z.infer<typeof composedFromEntrySchema>;
 
+export const jsonSettingsUnsetSchema = z.array(z.string().regex(/^[^.\s]+(?:\.[^.\s]+)*$/u)
+  .refine((path) => path.split(".").every((key) => !["__proto__", "prototype", "constructor", "$include"].includes(key)),
+    "Unset paths must use safe JSON object keys"))
+  .refine((paths) => {
+    const ordered = [...paths].sort();
+    const seen = new Set<string>();
+    for (const path of ordered) {
+      if (seen.has(path) || path.split(".").some((_, index, keys) => seen.has(keys.slice(0, index).join(".")))) return false;
+      seen.add(path);
+    }
+    return true;
+  }, "Unset paths must be unique and cannot overlap");
+
 export const artifactSchema = z.object({
   type: artifactTypeSchema,
   name: z.string().min(1),
@@ -107,6 +120,7 @@ export const artifactSchema = z.object({
   supersedes: z.array(packageSupersedesEntrySchema).optional(),
   runtimes: z.array(z.string().min(1)).optional(),
   composedFrom: z.array(composedFromEntrySchema).optional(),
+  unset: jsonSettingsUnsetSchema.optional(),
 });
 
 export type Artifact = z.infer<typeof artifactSchema>;

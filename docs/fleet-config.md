@@ -131,6 +131,18 @@ the resolved source snapshot. Use `agentwheel plan --fleet <fleet-id> --profile 
 `agentwheel install --fleet <fleet-id> --profile <name> --dry-run` to review the source, export
 hash, chain, and effective selection.
 
+## Retiring settings keys
+
+Declare retired keys with `unset` in the package's [OpenPack manifest](spec/openpack.md#unsetting-merged-json-settings).
+Pin the revision containing the declaration, then preview each applicable profile with
+`agentwheel install --fleet <fleet-id> --profile <name> --dry-run`. The output shows each dotted
+path, the installed value and whether it can be removed. Use care when sharing a preview because a
+settings value may be sensitive.
+
+If a value was edited or Agentwheel cannot verify the original write, the plan reports a conflict.
+Review the destination and resolve the key there before retrying. Keep the declaration until every
+target has applied it or reports the key missing.
+
 ## Agents
 
 Local agents write to a local runtime root:

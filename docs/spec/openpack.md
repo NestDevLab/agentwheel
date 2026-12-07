@@ -124,6 +124,35 @@ installer MUST ignore them unless the user or workspace explicitly requests them
 as a set, suggestions SHOULD be treated as non-blocking optional edges; when a specific alias is
 requested, failure SHOULD be reported unless the suggestion declares `optional: true`.
 
+### Unsetting merged JSON settings
+
+OpenPack v2 and v3 packages can put an `unset` list on a `provides` entry for an individual
+settings file:
+
+```json
+{
+  "type": "settings",
+  "path": "settings/settings.json",
+  "unset": ["obsoleteFlag", "env.OLD_OPTION"]
+}
+```
+
+Each dotted path follows JSON object keys through merged settings. Remove those paths from the
+settings file in the same revision. A value of `null` in the settings file remains a JSON value.
+Paths must be unique and cannot contain one another. Paths address object properties, including
+an entire array value, and cannot index array elements or address keys containing dots.
+
+Agentwheel reports the installed value for every path in its plan. A present key is removed when
+its value matches the last recorded write by that settings artifact. A different or unverified
+value blocks the install. Resolve that conflict by reviewing the destination and either removing
+the key there or restoring its recorded value before retrying. An absent key is a no-op. Empty
+parent objects are removed only when Agentwheel has a record of creating them during a merge.
+Older manifests can use their recorded contributions for compatible removals when the recorded
+destination hash still matches. They may lack evidence to clean up an empty parent.
+
+You can drop the list after all destinations have converged. Uninstall does not restore a key
+that was unset.
+
 ### Meta-packages
 
 An OpenPack v2 manifest MAY omit `provides` or declare it empty when it declares at least one

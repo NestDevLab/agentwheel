@@ -206,6 +206,9 @@ async function listFromManifest(root: string, packageName: string): Promise<Arti
       }
       continue;
     }
+    if ("unset" in provide && provide.unset && !stats.isFile()) {
+      throw new Error("Unset requires an individual settings file: " + provide.path);
+    }
     if (stats.isDirectory()) {
       for (const entry of await sortedDirEntries(full)) {
         const child = join(full, entry.name);
@@ -260,6 +263,7 @@ async function artifactForFile(
     channel: "managed",
     assets: provide?.assets,
     required: provide?.required,
+    unset: provide && "unset" in provide ? provide.unset : undefined,
     requires: item.requires,
     suggests: item.suggests,
     compose: item.compose,

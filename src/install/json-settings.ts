@@ -4,7 +4,7 @@ import { applyEdits, modify, parseTree } from "jsonc-parser";
 import type { InstallManifestV1Entry } from "../model/manifest.js";
 import { deepMerge, isRecord } from "./json-merge.js";
 import type { MergeRemoval, MergeValue } from "./merge-removal.js";
-import { mergeOpenClawJson, renderOpenClawJsonMergeSource } from "./openclaw-json-merge.js";
+import { isMcpServerCodexAgentsPath, mergeOpenClawJson, renderOpenClawJsonMergeSource } from "./openclaw-json-merge.js";
 
 export type JsonSettingsStrategy = "json-deep" | "openclaw-json-deep";
 export type JsonSettingsState = NonNullable<InstallManifestV1Entry["jsonSettings"]>;
@@ -127,12 +127,13 @@ export function recordJsonSettingsWrite(
   before: MergeRemoval,
   source: MergeRemoval,
   merged: MergeRemoval,
+  strategy: JsonSettingsStrategy,
 ): JsonSettingsState {
   const createdParents = previous.createdParents.filter((path) => {
     const { value } = readPath(merged, path);
     return value !== undefined && isRecord(value);
   });
-  const written = recordWrites(previous.written, before, source, merged, [], createdParents);
+  const written = recordWrites(previous.written, before, source, merged, [], createdParents, strategy);
   return { written, createdParents };
 }
 
@@ -143,27 +144,27 @@ function recordWrites(
   merged: MergeRemoval,
   prefix: string[],
   createdParents: string[][],
+  strategy: JsonSettingsStrategy,
 ): MergeRemoval {
-  const written = { ...previous };
+  const written = new Map(Object.entries(previous));
   for (const [key, incoming] of Object.entries(source)) {
     const path = [...prefix, key];
     const current = Object.hasOwn(before, key) ? before[key] : undefined;
     const old = Object.hasOwn(previous, key) ? previous[key] : undefined;
     const result = merged[key]!;
     if (isRecord(incoming) && isRecord(result)) {
-      const wasCreated = current === undefined || (old !== undefined && !isRecord(old));
+      const wasCreated = current === undefined || !isRecord(current);
       if (wasCreated && !createdParents.some((parent) => isDeepStrictEqual(parent, path))) createdParents.push(path);
-      const children = recordWrites(asRecord(old), asRecord(current), incoming, result, path, createdParents);
-      if (wasCreated || Object.keys(children).length) Object.defineProperty(written, key, {
-        value: children, writable: true, enumerable: true, configurable: true,
-      });
-    } else if (current === undefined || (old !== undefined && (!Array.isArray(result) || isDeepStrictEqual(old, current)))) {
-      Object.defineProperty(written, key, { value: result, writable: true, enumerable: true, configurable: true });
-    } else if (Array.isArray(result)) {
-      delete written[key];
+      const children = recordWrites(asRecord(old), asRecord(current), incoming, result, path, createdParents, strategy);
+      if (wasCreated || Object.keys(children).length) written.set(key, children);
+    } else {
+      const combinesArrays = Array.isArray(current) && Array.isArray(result)
+        && (strategy !== "openclaw-json-deep" || !isMcpServerCodexAgentsPath(path));
+      if (combinesArrays && !isDeepStrictEqual(old, current)) written.delete(key);
+      else if (old !== undefined || !isDeepStrictEqual(current, result)) written.set(key, result);
     }
   }
-  return written;
+  return Object.fromEntries(written);
 }
 
 function asRecord(value: MergeValue | undefined): MergeRemoval {
@@ -200,7 +201,14 @@ function removeProperty(text: string, path: readonly string[]): string {
   const end = node.offset + node.length;
   const index = properties.indexOf(node);
   const next = properties[index + 1];
-  if (next) return text.slice(0, node.offset) + text.slice(next.offset);
+  if (next) {
+    const lineStart = text.lastIndexOf("\n", node.offset - 1) + 1;
+    const nextLineStart = text.lastIndexOf("\n", next.offset - 1) + 1;
+    if (nextLineStart > lineStart && /^\s*$/u.test(text.slice(lineStart, node.offset))) {
+      return text.slice(0, lineStart) + text.slice(nextLineStart);
+    }
+    return text.slice(0, node.offset) + text.slice(next.offset);
+  }
   const previous = properties[index - 1];
   if (previous) return text.slice(0, previous.offset + previous.length) + text.slice(end);
   return text.slice(0, node.offset) + text.slice(end);

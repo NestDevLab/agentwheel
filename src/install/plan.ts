@@ -228,17 +228,11 @@ async function planJsonSettings(
     return {
       ...metadata, action: "skip", reason: "merged source already up to date", mergeCreatedDestination,
       mergeRemoval: paths.length ? mergeRemoval : existing?.mergeRemoval,
-      jsonSettings: paths.length
-        ? { ...state, written: forgetSettingsPaths(state.written, paths) }
-        : previous?.jsonSettings,
+      jsonSettings: paths.length ? forgetJsonSettingsPaths(state, paths) : previous?.jsonSettings,
     };
   }
   const rendered = renderJsonSettings(content, source, op.mergeStrategy, removals, state.createdParents, Boolean(paths.length));
-  const forgotten = [...paths, ...rendered.pruned];
-  const nextState = {
-    written: forgetSettingsPaths(state.written, forgotten),
-    createdParents: state.createdParents.filter((parent) => !forgotten.some((path) => isPrefix(path, parent))),
-  };
+  const nextState = forgetJsonSettingsPaths(state, [...paths, ...rendered.pruned]);
   const resultHash = jsonFileHash(rendered.content);
   const bytesUnchanged = paths.length > 0 && currentHash === resultHash;
   return {
@@ -248,7 +242,7 @@ async function planJsonSettings(
       : existing ? "merge source changed" : "merge into existing destination",
     mergeRemoval,
     mergeCreatedDestination,
-    jsonSettings: bytesUnchanged ? nextState : recordJsonSettingsWrite(nextState, current, source, rendered.settings),
+    jsonSettings: bytesUnchanged ? nextState : recordJsonSettingsWrite(nextState, current, source, rendered.settings, op.mergeStrategy),
     jsonSettingsResultHash: bytesUnchanged ? undefined : resultHash,
     jsonSettingsRemovalParents: state.createdParents,
   };
@@ -258,6 +252,13 @@ async function renderPlanArtifacts(bundle: StagedBundle, adapter: AdapterConfig)
   const codexRenderedArtifacts = await renderCodexSubagents(bundle.artifacts, bundle.root, adapter);
   const openClawRenderedArtifacts = await renderOpenClawSubagents(codexRenderedArtifacts, bundle.root, adapter);
   return renderCopilotArtifacts(openClawRenderedArtifacts, bundle.root, adapter);
+}
+
+function forgetJsonSettingsPaths(state: JsonSettingsState, paths: string[][]): JsonSettingsState {
+  return {
+    written: forgetSettingsPaths(state.written, paths),
+    createdParents: state.createdParents.filter((parent) => !paths.some((path) => isPrefix(path, parent))),
+  };
 }
 
 export async function createCombinedInstallPlan(

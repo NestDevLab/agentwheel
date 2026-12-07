@@ -258,7 +258,11 @@ async function applyPlanTransactionally(
     for (const operation of plan.operations) {
       if (!operation.unset?.length && !operation.jsonSettingsResultHash) continue;
       await assertOperationContained(operation, plan.targetRoot);
-      await readPlannedSettings(operation, transport);
+      const settings = await readPlannedSettings(operation, transport);
+      if (operation.action === "skip" && settings !== undefined && operation.mergeStrategy
+        && hasMergeRemovalContent(operation.mergeRemoval)) {
+        assertManagedMergeContribution(operation.mergeRemoval!, operation.mergeStrategy, settings);
+      }
       await assertUnsetDestinationOwner(operation, plan.targetRoot, plan.adapter, scope, transport, plan.stateMigration?.fromStateKey);
     }
     const now = new Date().toISOString();
@@ -857,6 +861,7 @@ async function applyOperation(
       throw new Error(`Invalid skip operation missing hash: ${operation.relativeDestPath}`);
     }
     let verifiedCurrentHash = operation.currentHash;
+    const plannedSettings = operation.unset?.length ? await readPlannedSettings(operation, transport) : undefined;
     if (operation.mode === managedInstructionBlockMode) {
       const selector = managedInstructionSelector(operation.logicalSelector, operation.artifactType, operation.artifactName);
       if (!(await managedInstructionBlockLanded(operation.destPath, selector, operation.desiredHash, transport))) {
@@ -866,8 +871,6 @@ async function applyOperation(
     } else if (operation.keyOwnership) {
       assertOwnedJsonKeys(await transport.readFile(operation.destPath), operation.keyOwnership);
       verifiedCurrentHash = await transport.hashPath(operation.destPath);
-    } else if (operation.unset?.length) {
-      await readPlannedSettings(operation, transport);
     } else if (operation.mergeStrategy && hasMergeRemovalContent(operation.mergeRemoval)) {
       if (!(await transport.pathExists(operation.destPath))) {
         throw new Error(`Merge skip destination disappeared after planning: ${operation.relativeDestPath}`);
@@ -877,7 +880,7 @@ async function applyOperation(
         || operation.reason === "force adopting exact unmanaged merge contribution"
         || operation.reason === "repairing exact incomplete merge ownership";
       const verify = exactAdoption ? assertExactMergeContribution : assertManagedMergeContribution;
-      verify(operation.mergeRemoval!, operation.mergeStrategy, await transport.readFile(operation.destPath));
+      verify(operation.mergeRemoval!, operation.mergeStrategy, plannedSettings ?? await transport.readFile(operation.destPath));
       verifiedCurrentHash = await transport.hashPath(operation.destPath);
     } else if (!operation.semanticPlugin && !operation.programmaticOperation) {
       if (!(await transport.pathExists(operation.destPath))) {

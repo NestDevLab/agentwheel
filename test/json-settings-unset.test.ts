@@ -94,7 +94,7 @@ describe("declarative JSON settings unset", () => {
   it("cleans up created parents and preserves unrelated bytes and key order", async () => {
     await writeFile(settings, '{"userParent":{},"first":1,"last":2}\n');
     await install({ env: { retired: true }, userParent: { retired: null } });
-    await writeFile(settings, '{\r\n\t"first" : 1,\r\n\t"env": {"retired":true},\r\n\t"userParent" : {"retired" : null},\r\n\t"last"  : 2\r\n}\r\n');
+    await writeFile(settings, '{\r\n\t"first" : 1,\r\n\t"env": {"retired":true},\r\n  "userParent" : {"retired" : null},\r\n\t"last"  : 2\r\n}\r\n');
     const before = await readFile(settings, "utf8");
     await withPlan({}, ["env.retired", "userParent.retired"], async (plan) => {
       expect(formatPlan(plan)).toContain("UNSET REMOVE env.retired = true");
@@ -102,7 +102,7 @@ describe("declarative JSON settings unset", () => {
     });
     expect(await readFile(settings, "utf8")).toBe(before);
     await install({}, ["env.retired", "userParent.retired"]);
-    expect(await readFile(settings, "utf8")).toBe('{\r\n\t"first" : 1,\r\n\t"userParent" : {},\r\n\t"last"  : 2\r\n}\r\n');
+    expect(await readFile(settings, "utf8")).toBe('{\r\n\t"first" : 1,\r\n  "userParent" : {},\r\n\t"last"  : 2\r\n}\r\n');
   });
 
   it("leaves nonempty parents, is idempotent and never restores retired keys on uninstall", async () => {
@@ -122,6 +122,38 @@ describe("declarative JSON settings unset", () => {
     expect(await readFile(settings, "utf8")).toBe(converged);
     await uninstall(await createUninstallPlan(manifest!));
     expect(JSON.parse(await readFile(settings, "utf8"))).toEqual({ unrelated: true, env: { keep: 7 } });
+  });
+
+  it("retains validation of other managed keys when an unset path is missing", async () => {
+    await writeFile(settings, '{"unrelated":true}\n');
+    await install({ keep: 1 });
+    await writeFile(settings, '{"unrelated":true,"keep":2}\n');
+    await withPlan({ keep: 1 }, ["absent"], async (plan, bundle) => {
+      expect(plan.operations[0]?.action).toBe("skip");
+      await expect(apply(plan, bundle)).rejects.toThrow(/differs or is missing/);
+    });
+    expect(await readFile(settings, "utf8")).toBe('{"unrelated":true,"keep":2}\n');
+  });
+
+  it("forgets creation ownership of a manually removed parent", async () => {
+    await install({ first: true, env: { old: true } });
+    await install({ first: true });
+    await writeFile(settings, '{"first":true}\n');
+    await install({ first: true }, ["env"]);
+    await writeFile(settings, '{"first":true,"env":{}}\n');
+    await install({ first: true, env: { latest: true } });
+    await install({ first: true }, ["env.latest"]);
+    expect(JSON.parse(await readFile(settings, "utf8"))).toEqual({ first: true, env: {} });
+  });
+
+  it("tracks replaced scalars and leaves identical pre-existing values unowned", async () => {
+    await writeFile(settings, '{"retired":"user","unowned":true}\n');
+    await install({ retired: "written", unowned: true });
+    await withPlan({}, ["unowned"], async (plan) => {
+      expect(plan.operations[0]?.unset).toMatchObject([{ path: "unowned", current: true, action: "conflict" }]);
+    });
+    await install({ unowned: true }, ["retired"]);
+    expect(JSON.parse(await readFile(settings, "utf8"))).toEqual({ unowned: true });
   });
 
   it("refuses a stale plan after a hand edit", async () => {

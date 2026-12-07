@@ -48,7 +48,7 @@ export function mergeOpenClawJson(base: JsonValue, incoming: JsonValue, path: st
   return incoming;
 }
 
-function isMcpServerCodexAgentsPath(path: string[]): boolean {
+export function isMcpServerCodexAgentsPath(path: string[]): boolean {
   return path.length === 5 && path[0] === "mcp" && path[1] === "servers" && path[3] === "codex" && path[4] === "agents";
 }
 

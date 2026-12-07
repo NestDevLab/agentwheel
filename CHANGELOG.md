@@ -1,8 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.26.0
 
-- Add declarative `unset` for merged JSON settings, with value checks and per-path dry-run output.
+- Retire obsolete keys from merged JSON settings with an `unset` list of dotted paths in the OpenPack manifest.
+- Preview each key’s current value and removal decision. Agentwheel removes a key only when the installed value matches the artifact’s last recorded write and reports conflicts for manual edits or unverified values.
+- Preserve surrounding JSON formatting and unrelated settings, remove empty parent objects only when Agentwheel recorded creating them, and keep retired keys absent after uninstall.
 
 ## 0.25.1
 

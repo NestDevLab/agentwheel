@@ -1405,10 +1405,13 @@ function operationNeedsSource(operation: InstallOperation): boolean {
 }
 
 async function operationLanded(operation: InstallOperation, transport: TargetTransport): Promise<boolean> {
-  const resultHash = operation.keyResultHash ?? operation.jsonSettingsResultHash;
-  if (resultHash) {
+  if (operation.jsonSettingsResultHash) {
     return await transport.pathExists(operation.destPath)
-      && await transport.hashPath(operation.destPath) === resultHash;
+      && jsonFileHash(await transport.readFile(operation.destPath)) === operation.jsonSettingsResultHash;
+  }
+  if (operation.keyResultHash) {
+    return await transport.pathExists(operation.destPath)
+      && await transport.hashPath(operation.destPath) === operation.keyResultHash;
   }
   if (operation.action === "remove") {
     if (operation.mode === managedInstructionBlockMode) {

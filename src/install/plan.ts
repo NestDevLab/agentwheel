@@ -236,11 +236,15 @@ async function planJsonSettings(
   const nextState = forgetJsonSettingsPaths(state, [...paths, ...rendered.pruned]);
   const resultHash = jsonFileHash(rendered.content);
   const bytesUnchanged = paths.length > 0 && currentHash === resultHash;
+  let reason = existing ? "merge source changed" : "merge into existing destination";
+  if (bytesUnchanged) reason = "merged source already up to date";
+  else if (removals.length) reason = "unset recorded JSON settings";
+  else if (content === undefined) reason = "merge destination missing";
+  else if (options.forceDrift && existing?.sourceHash === op.desiredHash) reason = "force refreshing managed merge destination";
   return {
     ...metadata,
     action: bytesUnchanged ? "skip" : content === undefined ? "create" : "update",
-    reason: bytesUnchanged ? "merged source already up to date" : removals.length ? "unset recorded JSON settings" : content === undefined ? "merge destination missing"
-      : existing ? "merge source changed" : "merge into existing destination",
+    reason,
     mergeRemoval,
     mergeCreatedDestination,
     jsonSettings: bytesUnchanged ? nextState : recordJsonSettingsWrite(nextState, current, source, rendered.settings, op.mergeStrategy),

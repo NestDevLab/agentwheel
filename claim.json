@@ -1,0 +1,11 @@
+{
+  "changed_refs": [
+    "refs/heads/pr/declarative-json-unset"
+  ],
+  "claimed_at": "2026-12-07T07:52:39+00:00",
+  "coordination_id": "default",
+  "operation_token": "00fc6586-afa0-49dd-8159-106c599d720e",
+  "publication_scope": "compose-stack:declarative-json-unset",
+  "source_ref": "refs/heads/pr/declarative-json-unset",
+  "syncwheel_version": "0.53.11"
+}

@@ -45,9 +45,11 @@ export async function assertGitPreflight(repository: GitRepositoryState): Promis
   }
 }
 
-interface ProfileLockRetry {
+export interface ProfileLockRetry {
   declarations: string[];
   pendingPaths: RevisionPath[];
+  /** Reuse verified IDs across the preflight and terminal checks of this retry. */
+  repositoryIds: Map<string, number>;
 }
 
 /** Missing policy retains the v1 exact-HEAD contract, including old durable receipts. */
@@ -106,7 +108,7 @@ async function assertHeadLeaseWithRecovery(
       if (path === ".agentwheel/config.json" && profileLockRetry?.pendingPaths.length) {
         profileDependencies ??= readPendingProfileDependencies(repositoryRoot, expectedHead, profileLockRetry);
         const dependencies = await profileDependencies;
-        if (dependencies && await isDisjointPinCommit(repositoryRoot, commit, head, dependencies)) continue;
+        if (dependencies && await isDisjointPinCommit(repositoryRoot, commit, head, dependencies, profileLockRetry.repositoryIds)) continue;
       }
       const proof = recoveryPaths.find((entry) => entry.path === path && paths.includes(path));
       if (!proof || overlaps(path, ".agentwheel/config.json") || overlaps(path, ".syncwheel/manifest.json")
@@ -123,7 +125,7 @@ async function assertHeadLeaseWithRecovery(
 
 interface ProfileDependencies {
   selectors: Set<string>;
-  gitRepositories: Set<string>;
+  repositoryNames: Set<string>;
 }
 
 async function readPendingProfileDependencies(
@@ -136,7 +138,7 @@ async function readPendingProfileDependencies(
     || pendingPaths.some((entry) => entry.afterSha256 === null || !declarations.includes(entry.path))) return undefined;
 
   const pendingByPath = new Map(pendingPaths.map((entry) => [entry.path, entry]));
-  const dependencies: ProfileDependencies = { selectors: new Set(), gitRepositories: new Set() };
+  const dependencies: ProfileDependencies = { selectors: new Set(), repositoryNames: new Set() };
   try {
     for (const path of declarations) {
       const entry = pendingByPath.get(path);
@@ -166,7 +168,7 @@ async function readPendingProfileDependencies(
 /** Collect all package selectors and require a known repository for every resolved node. */
 function collectProfileDependencies(
   { roots, nodes, edges, includeEdges }: GraphLockCanonical,
-  { selectors, gitRepositories }: ProfileDependencies,
+  { selectors, repositoryNames }: ProfileDependencies,
 ): boolean {
   const nodeIds = new Set(nodes.map(({ id }) => id));
   if (nodeIds.size !== nodes.length || nodes.some(({ driver }) => driver !== "git")
@@ -194,17 +196,17 @@ function collectProfileDependencies(
     }
   }
   for (const source of gitSources) {
-    const identity = gitRepositoryIdentity(source);
-    if (!identity) return false;
-    gitRepositories.add(identity);
+    const name = githubRepositoryName(source);
+    if (!name) return false;
+    repositoryNames.add(name);
   }
   return true;
 }
 
 const defaultGitPorts = new Map([["http", 80], ["https", 443], ["ssh", 22], ["git", 9418]]);
 
-/** Grant disjointness only for known GitHub endpoints and unambiguous owner/repo paths. */
-function gitRepositoryIdentity(source: string): string | undefined {
+/** Normalize known GitHub endpoints for name comparison and REST API lookup. */
+function githubRepositoryName(source: string): string | undefined {
   const { url } = parseGitSource(source.trim());
   if (!/^[!-~]+$/u.test(url) || /[\\?#]/u.test(url)) return undefined;
   const explicit = /^(?<scheme>https?|ssh|git):\/\/(?:[^/@]+@)?(?<host>[a-z0-9.-]+)(?::(?<port>[0-9]+))?\/(?<path>.+)$/iu.exec(url)?.groups;
@@ -225,7 +227,7 @@ function gitRepositoryIdentity(source: string): string | undefined {
   const path = /^([a-z0-9]+(?:-[a-z0-9]+)*)\/([a-z0-9_.-]+)\/?$/iu.exec(remote.path);
   const repo = path?.[2]?.replace(/\.git$/iu, "");
   if (!path?.[1] || !repo || repo === "." || repo === "..") return undefined;
-  return `github.com/${path[1].toLowerCase()}/${repo.toLowerCase()}`;
+  return `${path[1].toLowerCase()}/${repo.toLowerCase()}`;
 }
 
 /** A pending profile lock can cross unrelated pins only, with every parent checked. */
@@ -234,6 +236,7 @@ async function isDisjointPinCommit(
   commit: string,
   head: string,
   dependencies: ProfileDependencies,
+  repositoryIds: Map<string, number>,
 ): Promise<boolean> {
   const path = ".agentwheel/config.json";
   const parents = (await runProcess("git", ["-C", repositoryRoot, "rev-list", "--parents", "-n", "1", commit]))
@@ -247,7 +250,7 @@ async function isDisjointPinCommit(
     if (await gitPathMode(repositoryRoot, parent, path) !== "100644") return false;
     const before = await readCommittedConfig(repositoryRoot, parent);
     if (before === after) continue;
-    if (!isRequestedRefOnlyPin(before, after, dependencies)) return false;
+    if (!await isRequestedRefOnlyPin(before, after, dependencies, repositoryIds)) return false;
     changed = true;
   }
   return changed;
@@ -262,26 +265,26 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function isRequestedRefOnlyPin(
-  before: string, after: string, dependencies: ProfileDependencies,
-): boolean {
+async function isRequestedRefOnlyPin(
+  before: string, after: string, dependencies: ProfileDependencies, repositoryIds: Map<string, number>,
+): Promise<boolean> {
   try {
-    return isDisjointPinDiff(JSON.parse(before), JSON.parse(after), dependencies);
+    return await isDisjointPinDiff(JSON.parse(before), JSON.parse(after), dependencies, repositoryIds);
   } catch {
     return false;
   }
 }
 
-function isDisjointPinDiff(
-  before: unknown, after: unknown, dependencies: ProfileDependencies,
-): boolean {
+async function isDisjointPinDiff(
+  before: unknown, after: unknown, dependencies: ProfileDependencies, repositoryIds: Map<string, number>,
+): Promise<boolean> {
   if (!isRecord(before) || !isRecord(after) || before.schemaVersion !== 4 || after.schemaVersion !== 4) return false;
   const { packages: oldPackages, ...oldConfig } = before;
   const { packages: newPackages, ...newConfig } = after;
   if (!isDeepStrictEqual(oldConfig, newConfig) || !Array.isArray(oldPackages) || !Array.isArray(newPackages)
     || oldPackages.length !== newPackages.length) return false;
   const names = new Set<string>();
-  let changed = false;
+  const pinRepositories = new Set<string>();
   for (let index = 0; index < oldPackages.length; index += 1) {
     const oldPackage: unknown = oldPackages[index];
     const newPackage: unknown = newPackages[index];
@@ -298,11 +301,43 @@ function isDisjointPinDiff(
       || typeof oldPackage.source !== "string"
       || dependencies.selectors.has(oldPackage.name)
       || dependencies.selectors.has(oldPackage.source.trim())) return false;
-    const identity = gitRepositoryIdentity(oldPackage.source);
-    if (!identity || dependencies.gitRepositories.has(identity)) return false;
-    changed = true;
+    const name = githubRepositoryName(oldPackage.source);
+    if (!name || dependencies.repositoryNames.has(name)) return false;
+    pinRepositories.add(name);
   }
-  return changed;
+  if (pinRepositories.size === 0) return false;
+
+  const pinIds = new Set<number>();
+  for (const name of pinRepositories) {
+    const id = await resolveGitHubRepositoryId(name, repositoryIds);
+    if (id === undefined) return false;
+    pinIds.add(id);
+  }
+  for (const name of dependencies.repositoryNames) {
+    const id = await resolveGitHubRepositoryId(name, repositoryIds);
+    if (id === undefined || pinIds.has(id)) return false;
+  }
+  return true;
+}
+
+async function resolveGitHubRepositoryId(name: string, repositoryIds: Map<string, number>): Promise<number | undefined> {
+  const cached = repositoryIds.get(name);
+  if (cached !== undefined) return cached;
+
+  const apiOrigin = "https://api.github.com";
+  const headers: Record<string, string> = { accept: "application/vnd.github+json" };
+  if (process.env.GH_TOKEN) headers.authorization = `Bearer ${process.env.GH_TOKEN}`;
+  const response = await fetch(`${apiOrigin}/repos/${name}`, { headers, signal: AbortSignal.timeout(5_000) });
+  // Renames and transfers can redirect to a repository endpoint on the same API host.
+  if (!response.ok || (response.redirected && new URL(response.url).origin !== apiOrigin)) {
+    await response.body?.cancel();
+    return undefined;
+  }
+  const repository: unknown = await response.json();
+  if (!isRecord(repository) || typeof repository.id !== "number"
+    || !Number.isSafeInteger(repository.id) || repository.id <= 0) return undefined;
+  repositoryIds.set(name, repository.id);
+  return repository.id;
 }
 
 function overlaps(left: string, right: string): boolean {
@@ -317,7 +352,7 @@ export async function committedRecoveryPaths(
   declarations: string[],
   receiptPaths: RevisionPath[],
   provider: RevisionProviderConfigInput | null,
-  pendingPaths: RevisionPath[] = [],
+  profileLockRetry?: ProfileLockRetry,
 ): Promise<RevisionPath[]> {
   await verifyRevisionPaths(repositoryRoot, expectedHead, receiptPaths);
   const committed: RevisionPath[] = [];
@@ -329,7 +364,7 @@ export async function committedRecoveryPaths(
       committed.push(entry);
     }
   }
-  await assertHeadLeaseWithRecovery(repositoryRoot, expectedHead, head, declarations, provider, committed, { declarations, pendingPaths });
+  await assertHeadLeaseWithRecovery(repositoryRoot, expectedHead, head, declarations, provider, committed, profileLockRetry);
   return committed;
 }
 
@@ -342,7 +377,7 @@ export async function verifyCompletedRecoveryPaths(
   productCommitSha: string | null,
   productPaths: string[],
   controlCommitSha: string | null,
-  pendingPaths: RevisionPath[] = [],
+  profileLockRetry?: ProfileLockRetry,
 ): Promise<void> {
   const head = await currentHead(repositoryRoot);
   await verifyRevisionPaths(repositoryRoot, expectedHead, savedPaths);
@@ -358,7 +393,7 @@ export async function verifyCompletedRecoveryPaths(
   if (productCommitSha) terminalChanges.set(productCommitSha, new Set(productPaths));
   if (controlCommitSha) terminalChanges.set(controlCommitSha, new Set([".syncwheel/manifest.json"]));
   await assertHeadLeaseWithRecovery(repositoryRoot, expectedHead, head, declarations, provider, savedPaths,
-    { declarations, pendingPaths }, terminalChanges);
+    profileLockRetry, terminalChanges);
 }
 
 async function gitPathMode(repositoryRoot: string, head: string, path: string): Promise<string | undefined> {

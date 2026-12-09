@@ -14,13 +14,10 @@ import {
   type RevisionProviderRequest,
   type RevisionProviderResponse,
 } from "./protocol.js";
-import { assertHeadLease, assertGitPreflight, currentHead, discoverGitRepository, snapshotRepository, verifyRevisionPaths, type RepositorySnapshot } from "./repository.js";
+import { assertHeadLease, assertGitPreflight, currentHead, discoverGitRepository, snapshotRepository, verifyRevisionPaths, type ProfileLockRetry, type RepositorySnapshot } from "./repository.js";
 import { runProcess } from "./process.js";
 
-interface ProviderHeadLease {
-  declarations: string[];
-  pendingPaths?: RevisionPath[];
-}
+type ProviderHeadLease = { declarations: string[] } | ProfileLockRetry;
 
 export interface InvokeProviderOptions {
   workspaceRoot: string;
@@ -69,6 +66,10 @@ export async function invokeRevisionProvider(
   const response = revisionProviderResponseSchema.parse(raw);
   assertProviderCorrelation(config.id, request, response);
   assertProviderStatus(response);
+  // Verify a prepared command retry's lease before its terminal action can write.
+  if (config.kind === "command" && response.status === "prepared" && options.headLease && "pendingPaths" in options.headLease) {
+    await assertRequestHeadLease(request, await currentHead(request.repositoryRoot), config, options.headLease);
+  }
   await assertProviderSemantics(request, response, config, options.headLease);
   return response;
 }
@@ -288,7 +289,7 @@ function assertRequestHeadLease(
   const paths = request.noCommit || request.paths.length === 0
     ? []
     : [...new Set([...declarations, ...request.paths.map((entry) => entry.path)])];
-  const profileLockRetry = lease?.pendingPaths && { declarations, pendingPaths: lease.pendingPaths };
+  const profileLockRetry = lease && "pendingPaths" in lease ? lease : undefined;
   return assertHeadLease(request.repositoryRoot, request.expectedHead, head, paths, config, profileLockRetry);
 }
 

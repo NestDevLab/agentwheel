@@ -60,11 +60,16 @@ blocks the exception. A root-config declaration also blocks the exception even w
 produced no delta. The lock snapshots must match their receipt hashes or, for unchanged locks,
 remain identical to the original Git bytes. A pin is protected when its name or source matches
 a package selector in any of those graphs, including dependency edge aliases and sources, or
-when its Git repository appears anywhere in those graphs. To prove a pin is disjoint, the pin
-and every resolved package in the graph must have a recognizable GitHub repository identity.
-The comparison folds GitHub hostname aliases and owner/repo casing, and ignores user information, the default port,
-the trailing slash, and the `.git` suffix. Other hosts, local sources, and ambiguous remote
-paths block the exception.
+when its Git repository appears anywhere in those graphs. Matching normalized GitHub names
+establish overlap without an API call. Normalization folds GitHub hostname aliases and owner/repo
+casing and ignores user information, the default port, the trailing slash, and the `.git` suffix.
+Different names require a verified numeric repository `id` for the pin and every Git repository
+in the graphs. The retry resolves these IDs with GitHub REST `GET /repos/{owner}/{repo}`, following
+GitHub API redirects for repository renames or transfers and using `GH_TOKEN` when set. The pin
+is disjoint only if its ID differs from every graph repository ID. Unsupported hosts, local
+sources, ambiguous paths, and lookups without a valid ID (including network failures, API errors,
+rate limits, and 404s) block the exception. IDs are held in memory for the current retry only.
+Ordinary mutations perform no repository ID lookups.
 
 For other packages, only `requestedRef` on existing Git packages in explicit pinned mode may
 change between full 40-hex commit IDs. Package order, names, count and every other configuration

@@ -37,6 +37,7 @@ import {
   discoverGitRepository,
   assertGitPreflight,
   snapshotRepository,
+  type ProfileLockRetry,
   type RepositorySnapshot,
 } from "./repository.js";
 import { describeDirtyPathOwnershipByPath } from "./session-ownership.js";
@@ -434,13 +435,14 @@ export async function resumeMutation(operationId: string, action: "finalize" | "
       paths = await collectIntroducedPaths(repositoryRoot, expectedHead, snapshotFromReceipt(receipt), declarations);
       receipt = await updateMutationReceipt(receipt, { paths, status: "mutation-applied" });
     }
+    const headLease: ProfileLockRetry = { declarations, pendingPaths: paths, repositoryIds: new Map() };
     const request = action === "recover" && receipt.runtimeJournals.length > 0
-      ? await recoveryProviderRequest(receipt, paths) : providerRequest(receipt, action, paths);
-    const providerOptions = { workspaceRoot: receipt.workspaceRoot, headLease: { declarations, pendingPaths: paths } };
+      ? await recoveryProviderRequest(receipt, headLease) : providerRequest(receipt, action, paths);
+    const providerOptions = { workspaceRoot: receipt.workspaceRoot, headLease };
     await invokeRevisionProvider(provider, revisionProviderRequestSchema.parse({ ...request, action: "preflight" }), providerOptions);
-    if (action === "recover") await verifyRecoveryProjection(receipt, request, paths);
+    if (action === "recover") await verifyRecoveryProjection(receipt, request, headLease);
     const response = await invokeRevisionProvider(provider, request, providerOptions);
-    await verifyCompletedRecoveryProjection(receipt, request, response, paths);
+    await verifyCompletedRecoveryProjection(receipt, request, response, headLease);
     return updateMutationReceipt(receipt, {
       status: receiptStatusForProvider(response.status),
       providerResponse: response,
@@ -657,14 +659,14 @@ export function mergeMutationPolicies(
 }
 
 async function recoveryProviderRequest(
-  receipt: MutationReceipt, pendingPaths: RevisionPath[] = [],
+  receipt: MutationReceipt, profileLockRetry?: ProfileLockRetry,
 ): Promise<RevisionProviderRequest> {
   const paths = receipt.paths;
   const request = providerRequest(receipt, "recover", paths);
   if (receipt.noCommit) return request;
   const head = await currentHead(request.repositoryRoot);
   const committed = await committedRecoveryPaths(request.repositoryRoot, request.expectedHead, head,
-    readMutationPathDeclarations(receipt.operationId), paths, receipt.provider, pendingPaths);
+    readMutationPathDeclarations(receipt.operationId), paths, receipt.provider, profileLockRetry);
   if (committed.length === 0) return request;
   const saved = new Set(committed.map((entry) => entry.path));
   return revisionProviderRequestSchema.parse({ ...request, expectedHead: head,
@@ -672,22 +674,22 @@ async function recoveryProviderRequest(
 }
 
 async function verifyCompletedRecoveryProjection(
-  receipt: MutationReceipt, request: RevisionProviderRequest, response: RevisionProviderResponse, pendingPaths: RevisionPath[] = [],
+  receipt: MutationReceipt, request: RevisionProviderRequest, response: RevisionProviderResponse, profileLockRetry?: ProfileLockRetry,
 ): Promise<void> {
   if (request.expectedHead === receipt.expectedHead) return;
   if (response.action !== "recover" && response.action !== "finalize") throw new Error("Recovery requires a terminal provider response.");
   const remaining = new Set(request.paths.map((entry) => entry.path));
   await verifyCompletedRecoveryPaths(request.repositoryRoot, receipt.expectedHead!,
     readMutationPathDeclarations(receipt.operationId), receipt.paths.filter((entry) => !remaining.has(entry.path)),
-    receipt.provider, response.productCommitSha, request.paths.map((entry) => entry.path), response.controlCommitSha, pendingPaths);
+    receipt.provider, response.productCommitSha, request.paths.map((entry) => entry.path), response.controlCommitSha, profileLockRetry);
 }
 
 async function verifyRecoveryProjection(
-  receipt: MutationReceipt, request: RevisionProviderRequest, pendingPaths: RevisionPath[] = [],
+  receipt: MutationReceipt, request: RevisionProviderRequest, profileLockRetry?: ProfileLockRetry,
 ): Promise<void> {
   if (request.expectedHead === receipt.expectedHead) return;
   if (await currentHead(request.repositoryRoot) !== request.expectedHead) throw new Error("Recovery projection HEAD changed.");
-  const verified = await recoveryProviderRequest(receipt, pendingPaths);
+  const verified = await recoveryProviderRequest(receipt, profileLockRetry);
   if (JSON.stringify(verified) !== JSON.stringify(request)) throw new Error("Recovery projection changed before provider completion.");
   const repository = await discoverGitRepository(request.repositoryRoot);
   if (!repository) throw new Error("Recovery repository disappeared.");

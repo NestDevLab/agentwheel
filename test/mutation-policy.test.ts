@@ -5,7 +5,7 @@ import { chmod, mkdtemp, mkdir, readFile, readdir, rm, stat, symlink, writeFile 
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { commandGovernance, commandGovernanceMode, isGovernedCommand, requiresCleanMutationPreflight } from "../src/mutation/commands.js";
 import { GovernedMutation, mergeMutationPolicies, recoverMutationRuntime, resumeMutation } from "../src/mutation/coordinator.js";
 import { declareMutationPath } from "../src/mutation/declarations.js";
@@ -52,6 +52,7 @@ const localSyncwheelSource = [
   && existsSync(join(candidate!, "scripts", "syncwheel_revision_provider.py")));
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   if (originalStateRoot === undefined) delete process.env.AGENTWHEEL_MUTATION_STATE_ROOT;
   else process.env.AGENTWHEEL_MUTATION_STATE_ROOT = originalStateRoot;
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
@@ -167,7 +168,8 @@ describe.sequential("mutation policy and revision provider v1", () => {
       await writeFile(join(repo, lockPath), graphLock);
       const declarations = [lockPath, ...(kind === "owned-config" ? [".agentwheel/config.json"] : [])];
       await expect(assertHeadLease(repo, expected, (await git(repo, ["rev-parse", "HEAD"])).trim(), declarations, scopedProvider,
-        { declarations, pendingPaths: [{ path: lockPath, beforeSha256: null, afterSha256: sha256(Buffer.from(graphLock)) }] }))
+        { declarations, pendingPaths: [{ path: lockPath, beforeSha256: null, afterSha256: sha256(Buffer.from(graphLock)) }],
+          repositoryIds: new Map() }))
         .rejects.toThrow();
     });
 
@@ -952,8 +954,11 @@ describe.sequential("mutation policy and revision provider v1", () => {
     graphSource?: string;
     edge?: { alias: string; source?: string };
     disjoint?: boolean;
+    lookup?: boolean;
+    lookupFailure?: "network" | "missing" | "rate limit" | "invalid ID";
+    commandProvider?: boolean;
   } | undefined> = {
-    "HTTPS and SSH": { graphSource: "git:ssh://git@github.com/example/tools-a.git" },
+    "HTTPS and SSH": { graphSource: "git:ssh://git@github.com/example/tools-a.git", lookup: false },
     "scp-like and SSH": { pinSource: "git:git@GITHUB.COM:example/tools-a.git", graphSource: "git:ssh://git@github.com/example/tools-a.git" },
     "GitHub SSH on port 443": { graphSource: "git:ssh://git@ssh.github.com:443/example/tools-a.git" },
     "with and without .git": { graphSource: "git:https://github.com/example/tools-a" },
@@ -965,8 +970,8 @@ describe.sequential("mutation policy and revision provider v1", () => {
     "edge-only dependency alias": { edge: { alias: "tools-a" } },
     "edge-only dependency source name": { edge: { alias: "dependency", source: "tools-a" } },
     "edge-only Git repository": { edge: { alias: "dependency", source: "git:https://github.com/example/tools-a.git" } },
-    "unknown pin host": { pinSource: "git:https://code.example.test/example/tools-a.git" },
-    "unknown graph host": { graphSource: "git:https://code.example.test/example/tools-b.git" },
+    "unknown pin host": { pinSource: "git:https://code.example.test/example/tools-a.git", lookup: false },
+    "unknown graph host": { graphSource: "git:https://code.example.test/example/tools-b.git", lookup: false },
     "local pin remote": { pinSource: "git:../tools-a" },
     "local graph remote": { graphSource: "git:../tools-b" },
     "file URL in graph": { graphSource: "git:file:///example/tools-b" },
@@ -975,21 +980,68 @@ describe.sequential("mutation policy and revision provider v1", () => {
     "disjoint normalized GitHub remote": {
       graphSource: "git:https://reader@WWW.GITHUB.COM:443/Example/Tools-B.git/",
       disjoint: true,
+      lookup: true,
     },
+    "previous GitHub name in pin": {
+      pinSource: "github:previous-owner/tools",
+      graphSource: "git:https://github.com/example/tools-a.git",
+      lookup: true,
+    },
+    "previous GitHub name in graph": { graphSource: "github:previous-owner/tools", lookup: true },
+    "GitHub network failure": { lookup: true, lookupFailure: "network" },
+    "command provider network failure": { lookup: true, lookupFailure: "network", commandProvider: true },
+    "GitHub repository missing": { lookup: true, lookupFailure: "missing" },
+    "GitHub API rate limit": { lookup: true, lookupFailure: "rate limit" },
+    "invalid GitHub repository ID": { lookup: true, lookupFailure: "invalid ID" },
   };
   const retryActions = ["finalize", "recover"] as const;
 
   it.each([
     ...[
       "disjoint pin", "disjoint pin recovery", "owned config", "owned config without journal", "formatting only", "incompatible merge parent",
-      "fresh root lock", "pending root lock", "dependent profile lock", "dependent unchanged lock", "declared unchanged lock",
+      "fresh root lock", "fresh profile lock", "pending root lock", "dependent profile lock", "dependent unchanged lock", "declared unchanged lock",
     ].map((kind) => ({ kind, retryAction: undefined })),
     ...Object.keys(pinRetryCases).flatMap((kind) => retryActions.map((retryAction) => ({ kind, retryAction }))),
   ])("checks intervening config changes for graph locks ($kind, $retryAction)", async ({ kind, retryAction }) => {
     const { repo, globalRoot, stateRoot } = await pathScopedRepo();
-    const { pinSource, graphSource, edge, disjoint = false } = pinRetryCases[kind] ?? {};
+    const { pinSource, graphSource, edge, disjoint = false, lookup, lookupFailure, commandProvider } = pinRetryCases[kind] ?? {};
+    const repositoryIds = new Map([
+      ["/repos/example/tools-a", 101], ["/repos/example/tools-b", 102], ["/repos/previous-owner/tools", 101],
+    ]);
+    const fetchRepository = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      if (lookupFailure === "network") throw new TypeError("Network unavailable");
+      const { origin, pathname } = new URL(String(input));
+      if (origin !== "https://api.github.com") throw new Error("Unexpected API origin");
+      if (pathname === "/repos/example/tools-b") {
+        if (lookupFailure === "missing") return new Response(null, { status: 404 });
+        if (lookupFailure === "rate limit") return new Response(null, { status: 429 });
+        if (lookupFailure === "invalid ID") return Response.json({ id: "102" });
+      }
+      const id = repositoryIds.get(pathname);
+      return id === undefined ? new Response(null, { status: 404 }) : Response.json({ id });
+    });
     const configPath = workspaceConfigPath(repo);
     const config = JSON.parse(await readFile(configPath, "utf8"));
+    const terminalCalls = join(globalRoot, "terminal-calls");
+    if (commandProvider) {
+      const script = join(globalRoot, "provider.mjs");
+      await writeFile(script, `
+import { appendFileSync } from "node:fs";
+let input = "";
+for await (const chunk of process.stdin) input += chunk;
+const { action, operationId } = JSON.parse(input);
+if (action === "finalize" || action === "recover") {
+  appendFileSync(${JSON.stringify(terminalCalls)}, action + "\\n");
+  process.exit(1);
+}
+console.log(JSON.stringify({ protocolVersion: 1, providerId: "fixture", action, operationId, ok: true,
+  status: action === "check" ? "ready" : "prepared" }));
+`);
+      config.mutationPolicy.revisioning.provider = {
+        kind: "command", id: "fixture", command: [process.execPath, script], executableSha256: nodeExecutableSha256,
+        trustBoundary: "entrypoint", protocolVersion: 1, headLease: "path-scoped",
+      };
+    }
     config.packages = ["tools-a", "tools-b"].map((name) => ({
       name, source: name === "tools-a" && pinSource ? pinSource : `github:example/${name}`,
       driver: "git", mode: "pinned", requestedRef: "1".repeat(40),
@@ -1040,18 +1092,20 @@ describe.sequential("mutation policy and revision provider v1", () => {
     const pinned = structuredClone(config);
     pinned.packages[0].requestedRef = "2".repeat(40);
     const pinnedBytes = JSON.stringify(pinned);
-    if (kind === "fresh root lock") {
+    if (kind === "fresh root lock" || kind === "fresh profile lock") {
       await commitExternal(repo, ".agentwheel/config.json", pinnedBytes);
       const pinHead = await git(repo, ["rev-parse", "HEAD"]);
       await expect(mutation!.complete()).rejects.toThrow(/overlaps protected/);
       expect(await git(repo, ["rev-parse", "HEAD"])).toBe(pinHead);
+      expect(fetchRepository).not.toHaveBeenCalled();
       return;
     }
 
     const hook = join(repo, ".git", "hooks", "pre-commit");
     await writeFile(hook, "#!/bin/sh\nexit 1\n");
     await chmod(hook, 0o755);
-    await expect(mutation!.complete()).rejects.toThrow(/commit-pending.*pre-commit/i);
+    const interruption = commandProvider ? /commit-pending.*exited 1/i : /commit-pending.*pre-commit/i;
+    await expect(mutation!.complete()).rejects.toThrow(interruption);
     const pending = await readMutationReceipt(mutation!.operationId);
     expect(pending.status).toBe("commit-pending");
     expect(pending.paths).toEqual([{ path, beforeSha256: sha256(Buffer.from(before)), afterSha256: sha256(Buffer.from(after)) }]);
@@ -1084,6 +1138,9 @@ describe.sequential("mutation policy and revision provider v1", () => {
     if (!disjoint && kind !== "disjoint pin" && kind !== "disjoint pin recovery") {
       const expectedError = kind === "incompatible merge parent" ? new RegExp(`overlaps protected.*${pinHead}`) : /overlaps protected/;
       await expect(resumeMutation(pending.operationId, action)).rejects.toThrow(expectedError);
+      if (lookup === true) expect(fetchRepository).toHaveBeenCalled();
+      if (lookup === false) expect(fetchRepository).not.toHaveBeenCalled();
+      if (commandProvider) expect(await readFile(terminalCalls, "utf8")).toBe("finalize\n");
       expect((await git(repo, ["rev-parse", "HEAD"])).trim()).toBe(pinHead);
       expect(await readFile(configPath, "utf8")).toBe(interveningBytes);
       expect(await readFile(join(repo, path), "utf8")).toBe(after);
@@ -1092,6 +1149,7 @@ describe.sequential("mutation policy and revision provider v1", () => {
     }
 
     const recovered = await resumeMutation(pending.operationId, action);
+    expect(fetchRepository).toHaveBeenCalledTimes(2);
     expect(recovered.status).toBe("succeeded");
     expect(recovered.expectedHead).toBe(pending.expectedHead);
     expect(recovered.provider).toEqual(pending.provider);

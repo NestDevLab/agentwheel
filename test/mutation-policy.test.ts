@@ -42,6 +42,18 @@ import { workspaceOwnerForRoot } from "../src/model/workspace-owner.js";
 import { localTransport, type TargetTransport } from "../src/transport/index.js";
 import { hashPath, pathExists } from "../src/utils/fs.js";
 
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...fs,
+    async rename(source: Parameters<typeof fs.rename>[0], destination: Parameters<typeof fs.rename>[1]) {
+      if (destination === failedProofRenamePath) throw Object.assign(new Error("Sidecar rename failed"), { code: "EIO" });
+      await fs.rename(source, destination);
+    },
+  };
+});
+
+let failedProofRenamePath: string | undefined;
 const execFileAsync = promisify(execFile);
 const roots: string[] = [];
 const originalStateRoot = process.env.AGENTWHEEL_MUTATION_STATE_ROOT;
@@ -55,6 +67,7 @@ const localSyncwheelSource = [
   && existsSync(join(candidate!, "scripts", "syncwheel_revision_provider.py")));
 
 afterEach(async () => {
+  failedProofRenamePath = undefined;
   vi.restoreAllMocks();
   if (originalStateRoot === undefined) delete process.env.AGENTWHEEL_MUTATION_STATE_ROOT;
   else process.env.AGENTWHEEL_MUTATION_STATE_ROOT = originalStateRoot;
@@ -111,6 +124,52 @@ describe.sequential("mutation policy and revision provider v1", () => {
     }
     expect(await git(repo, ["status", "--porcelain"])).toBe("");
   });
+
+  it.for(["directory at proof path", "read-only declarations", "failed proof rename"] as const)(
+    "commits an ordinary profile lock update when the sidecar cannot be written (%s)", async (scenario, { skip }) => {
+      if (scenario === "read-only declarations" && (process.platform === "win32" || process.getuid?.() === 0)) skip();
+
+      const { repo, globalRoot, stateRoot } = await pathScopedRepo();
+      const lockPath = "profiles/example/.agentwheel/locks/profile.graph-lock.json";
+      const before = JSON.stringify(emptyGraphLock("original"));
+      const after = JSON.stringify(emptyGraphLock("updated"));
+      await commitExternal(repo, lockPath, before);
+      const originalHead = (await git(repo, ["rev-parse", "HEAD"])).trim();
+      const mutation = (await GovernedMutation.begin({
+        workspaceRoot: repo, globalRoot, commandName: "agentwheel install", reason: "Update profile lock",
+        anticipatedPaths: [join(repo, lockPath)],
+      }))!;
+      const declarationDir = join(stateRoot, "declarations");
+      const proofPath = join(declarationDir, `${mutation.operationId}.proof.json`);
+      await writeFile(join(repo, lockPath), after);
+      if (scenario === "directory at proof path") await mkdir(proofPath);
+      if (scenario === "read-only declarations") await chmod(declarationDir, 0o500);
+      if (scenario === "failed proof rename") failedProofRenamePath = proofPath;
+
+      try {
+        const receipt = await mutation.complete();
+        const head = (await git(repo, ["rev-parse", "HEAD"])).trim();
+        expect(receipt.status).toBe("succeeded");
+        expect(receipt.error).toBeUndefined();
+        expect(receipt.paths).toEqual([{ path: lockPath, beforeSha256: sha256(Buffer.from(before)), afterSha256: sha256(Buffer.from(after)) }]);
+        expect(await readMutationReceipt(mutation.operationId)).toEqual(receipt);
+        expect((await git(repo, ["rev-parse", "HEAD^"])).trim()).toBe(originalHead);
+        expect((await git(repo, ["diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"])).trim()).toBe(lockPath);
+        expect(await git(repo, ["show", `HEAD:${lockPath}`])).toBe(after);
+        expect(await git(repo, ["status", "--porcelain"])).toBe("");
+        expect((await readdir(declarationDir)).sort()).toEqual([
+          `${mutation.operationId}.jsonl`,
+          ...(scenario === "directory at proof path" ? [`${mutation.operationId}.proof.json`] : []),
+        ]);
+        for (const action of ["finalize", "recover"] as const) {
+          expect(await resumeMutation(mutation.operationId, action)).toEqual(receipt);
+        }
+        expect((await git(repo, ["rev-parse", "HEAD"])).trim()).toBe(head);
+      } finally {
+        if (scenario === "read-only declarations") await chmod(declarationDir, 0o700);
+      }
+    },
+  );
 
   // Keep this matrix runnable against the previous ordinary retry implementation.
   const ordinaryRetryScenarios = [
@@ -1131,7 +1190,8 @@ describe.sequential("mutation policy and revision provider v1", () => {
 
   const concurrentPinCases = [
     "no confirmation", "confirmed", "wrong SHA", "abbreviated SHA", "no journal", "truncated journal",
-    "changed journal bytes", "declared config", "another config field", "another file", "formatting only", "incompatible merge parent",
+    "changed journal bytes", "unwritten proof", "directory at proof path", "declared config",
+    "another config field", "another file", "formatting only", "incompatible merge parent",
     "another pin commit", "no config change", "ordinary mutation", "root lock", "changed unchanged-lock",
     "provider failure after confirmation", "confirmed with a resolved runtime journal",
   ] as const;
@@ -1189,6 +1249,9 @@ describe.sequential("mutation policy and revision provider v1", () => {
         }, "resolved");
       }
       await writeFile(join(repo, path), after);
+      const proofPath = join(stateRoot, "declarations", `${mutation!.operationId}.proof.json`);
+      if (kind === "unwritten proof") failedProofRenamePath = proofPath;
+      if (kind === "directory at proof path") await mkdir(proofPath);
       const hook = join(repo, ".git", "hooks", "pre-commit");
       await writeFile(hook, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
       await expect(mutation!.complete()).rejects.toThrow(/commit-pending.*pre-commit/i);
@@ -1197,6 +1260,7 @@ describe.sequential("mutation policy and revision provider v1", () => {
       expect(pending.paths).toEqual([{ path, beforeSha256: sha256(Buffer.from(before)), afterSha256: sha256(Buffer.from(after)) }]);
       await rm(hook);
 
+      if (kind === "unwritten proof") expect(await pathExists(proofPath)).toBe(false);
       const journalPath = join(stateRoot, "declarations", `${pending.operationId}.jsonl`);
       if (kind === "no journal") await rm(journalPath);
       if (kind === "truncated journal") {
@@ -1242,7 +1306,9 @@ describe.sequential("mutation policy and revision provider v1", () => {
         "abbreviated SHA": /full 40-character/,
         "no journal": /complete declaration journal/,
         "truncated journal": /complete declaration journal/,
-        "changed journal bytes": /complete declaration journal/,
+        "changed journal bytes": /persisted declaration proof/,
+        "unwritten proof": /persisted declaration proof/,
+        "directory at proof path": /persisted declaration proof/,
         "declared config": /config\.json.*declared it/,
         "another config field": /overlaps protected path/,
         "another file": /overlaps protected path/,

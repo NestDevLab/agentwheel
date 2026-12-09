@@ -136,9 +136,8 @@ export async function matchesMutationDeclarationProof(receipt: DeclarationProofR
   try {
     const stored = await readFile(declarationProofPath(receipt.operationId), "utf8");
     return stored.trim() === JSON.stringify(declarationProofDigest(receipt, journalSha256));
-  } catch (error) {
-    if (isMissing(error)) return false;
-    throw error;
+  } catch {
+    return false;
   }
 }
 
@@ -402,12 +401,17 @@ async function writeSecureJson(path: string, value: unknown): Promise<void> {
   const temp = `${path}.tmp-${process.pid}-${Date.now()}`;
   const handle = await open(temp, "w", 0o600);
   try {
-    await handle.writeFile(`${JSON.stringify(value, null, 2)}\n`, "utf8");
-    await handle.sync();
-  } finally {
-    await handle.close();
+    try {
+      await handle.writeFile(`${JSON.stringify(value, null, 2)}\n`, "utf8");
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    await rename(temp, path);
+  } catch (error) {
+    await rm(temp, { force: true }).catch(() => undefined);
+    throw error;
   }
-  await rename(temp, path);
   await chmod(path, 0o600);
   await fsyncDirectory(dirname(path));
 }

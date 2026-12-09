@@ -75,8 +75,8 @@ must declare only profile graph locks under
 `profiles/<profile>/.agentwheel/locks/` and include every receipt delta. Declaring the root config
 blocks confirmation even when it produced no delta.
 The lock snapshots must match the receipt hashes or, for unchanged locks, remain identical to
-the original Git bytes. Ordinary receipts retain the v1 format and support ordinary retries even
-when the proof is unavailable.
+the original Git bytes. Agentwheel writes the proof on a best-effort basis during ordinary completion.
+Ordinary receipts retain the v1 format and support ordinary retries even when the proof is unavailable.
 
 Agentwheel records the confirmed SHA, path, and timestamp in the durable receipt before
 requesting provider completion. Once a receipt records a confirmation, it requires an Agentwheel

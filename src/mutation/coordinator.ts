@@ -198,7 +198,8 @@ export class GovernedMutation {
         && declaredMutationPaths().every((path) => journal.paths.includes(path))
         ? journal.sha256 : undefined;
       if (declarationJournalSha256) {
-        await writeMutationDeclarationProof({ ...this.receipt, paths }, declarationJournalSha256);
+        // Persisting the proof is optional for completion; only an explicit pin retry needs it.
+        await writeMutationDeclarationProof({ ...this.receipt, paths }, declarationJournalSha256).catch(() => undefined);
       }
       this.receipt = await updateMutationReceipt(this.receipt, {
         paths,
@@ -473,7 +474,7 @@ export async function resumeMutation(
         throw new Error("--accept-concurrent-pin requires a pending profile graph-lock mutation with a path-scoped HEAD lease.");
       }
       if (!await matchesMutationDeclarationProof(receipt, journal.sha256)) {
-        throw new Error("--accept-concurrent-pin requires a complete declaration journal matching the pending receipt.");
+        throw new Error("--accept-concurrent-pin requires a valid persisted declaration proof matching the journal and pending receipt.");
       }
     }
     let paths = receipt.paths;

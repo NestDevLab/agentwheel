@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, parse, resolve } from "node:path";
 import { z } from "zod";
 import { revisionProviderConfigSchema } from "../model/mutation.js";
-import { revisionPathSchema, revisionProviderResultSchema, mutationOperationIdSchema } from "./protocol.js";
+import { gitCommitShaSchema, revisionPathSchema, revisionProviderResultSchema, mutationOperationIdSchema } from "./protocol.js";
 import {
   describeMutationLockOwner,
   runtimeUuidForCurrentProcess,
@@ -79,6 +79,12 @@ const mutationReceiptBaseSchema = z.object({
   provider: revisionProviderConfigSchema.nullable(),
   preexistingPaths: z.array(preexistingPathSchema),
   paths: z.array(revisionPathSchema),
+  declarationJournalSha256: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  concurrentPinAcceptances: z.array(z.object({
+    commitSha: gitCommitShaSchema,
+    path: z.literal(".agentwheel/config.json"),
+    acceptedAt: z.string().datetime(),
+  }).strict()).optional(),
   runtimeJournals: z.array(runtimeJournalSchema).default([]),
   status: receiptStatusSchema,
   createdAt: z.string().datetime(),
@@ -158,7 +164,7 @@ export async function createMutationReceipt(
 
 export async function updateMutationReceipt(
   receipt: MutationReceipt,
-  patch: Partial<Pick<MutationReceipt, "paths" | "runtimeJournals" | "status" | "providerResponse" | "error">>,
+  patch: Partial<Pick<MutationReceipt, "paths" | "declarationJournalSha256" | "concurrentPinAcceptances" | "runtimeJournals" | "status" | "providerResponse" | "error">>,
 ): Promise<MutationReceipt> {
   const path = receiptPath(receipt.operationId);
   const release = await acquireReceiptUpdateLock(path, receipt.operationId);

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { chmodSync, closeSync, fsyncSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { mutationOperationIdSchema } from "./protocol.js";
@@ -101,16 +102,21 @@ export function endMutationPathDeclarations(): void {
 }
 
 export function readMutationPathDeclarations(operationIdInput: string): string[] {
+  return readMutationDeclarationJournal(operationIdInput)?.paths ?? [];
+}
+
+export function readMutationDeclarationJournal(operationIdInput: string): { paths: string[]; sha256?: string } | undefined {
   const operationId = mutationOperationIdSchema.parse(operationIdInput);
   const path = join(mutationStateRoot(), "declarations", `${operationId}.jsonl`);
-  let content: string;
+  let bytes: Buffer;
   try {
-    content = readFileSync(path, "utf8");
+    bytes = readFileSync(path);
   } catch (error) {
-    if (typeof error === "object" && error !== null && "code" in error && (error as { code?: string }).code === "ENOENT") return [];
+    if (typeof error === "object" && error !== null && "code" in error && (error as { code?: string }).code === "ENOENT") return undefined;
     throw error;
   }
   const paths = new Set<string>();
+  const content = bytes.toString("utf8");
   for (const line of content.split(/\r?\n/u).filter(Boolean)) {
     const record = JSON.parse(line) as { path?: unknown };
     if (typeof record.path !== "string" || !record.path || record.path.startsWith("../") || record.path.includes("\\")) {
@@ -118,5 +124,9 @@ export function readMutationPathDeclarations(operationIdInput: string): string[]
     }
     paths.add(record.path);
   }
-  return [...paths].sort((a, b) => a.localeCompare(b));
+  return {
+    paths: [...paths].sort((a, b) => a.localeCompare(b)),
+    // The writer terminates and fsyncs each complete record.
+    sha256: content === "" || content.endsWith("\n") ? createHash("sha256").update(bytes).digest("hex") : undefined,
+  };
 }

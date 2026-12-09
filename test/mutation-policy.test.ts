@@ -140,6 +140,7 @@ describe.sequential("mutation policy and revision provider v1", () => {
       if (kind === "order") pinned.packages.reverse();
       if (kind === "invalid-new-ref") pinned.packages[0].requestedRef = "main";
       await commitExternal(repo, ".agentwheel/config.json", JSON.stringify(pinned));
+      const pinCommit = (await git(repo, ["rev-parse", "HEAD"])).trim();
       if (kind === "policy-revert") {
         pinned.mutationPolicy.reason = config.mutationPolicy.reason;
         await commitExternal(repo, ".agentwheel/config.json", JSON.stringify(pinned));
@@ -169,7 +170,7 @@ describe.sequential("mutation policy and revision provider v1", () => {
       const declarations = [lockPath, ...(kind === "owned-config" ? [".agentwheel/config.json"] : [])];
       await expect(assertHeadLease(repo, expected, (await git(repo, ["rev-parse", "HEAD"])).trim(), declarations, scopedProvider,
         { declarations, pendingPaths: [{ path: lockPath, beforeSha256: null, afterSha256: sha256(Buffer.from(graphLock)) }],
-          repositoryIds: new Map() }))
+          journalVerified: true, confirmation: { commitSha: pinCommit, matched: false } }))
         .rejects.toThrow();
     });
 
@@ -949,217 +950,170 @@ describe.sequential("mutation policy and revision provider v1", () => {
     expect((await git(repo, ["rev-parse", "HEAD"])).trim()).not.toBe(before.trim());
   });
 
-  const pinRetryCases: Record<string, {
-    pinSource?: string;
-    graphSource?: string;
-    edge?: { alias: string; source?: string };
-    disjoint?: boolean;
-    lookup?: boolean;
-    lookupFailure?: "network" | "missing" | "rate limit" | "invalid ID";
-    commandProvider?: boolean;
-  } | undefined> = {
-    "HTTPS and SSH": { graphSource: "git:ssh://git@github.com/example/tools-a.git", lookup: false },
-    "scp-like and SSH": { pinSource: "git:git@GITHUB.COM:example/tools-a.git", graphSource: "git:ssh://git@github.com/example/tools-a.git" },
-    "GitHub SSH on port 443": { graphSource: "git:ssh://git@ssh.github.com:443/example/tools-a.git" },
-    "with and without .git": { graphSource: "git:https://github.com/example/tools-a" },
-    "www.github.com": { graphSource: "git:https://www.github.com/example/tools-a.git" },
-    "explicit default port": { graphSource: "git:https://github.com:443/example/tools-a.git" },
-    "URL username": { graphSource: "git:https://reader@github.com/example/tools-a.git" },
-    "mixed-case owner and repository": { graphSource: "git:https://github.com/Example/Tools-A.git" },
-    "trailing slash": { graphSource: "git:https://github.com/example/tools-a.git/" },
-    "edge-only dependency alias": { edge: { alias: "tools-a" } },
-    "edge-only dependency source name": { edge: { alias: "dependency", source: "tools-a" } },
-    "edge-only Git repository": { edge: { alias: "dependency", source: "git:https://github.com/example/tools-a.git" } },
-    "unknown pin host": { pinSource: "git:https://code.example.test/example/tools-a.git", lookup: false },
-    "unknown graph host": { graphSource: "git:https://code.example.test/example/tools-b.git", lookup: false },
-    "local pin remote": { pinSource: "git:../tools-a" },
-    "local graph remote": { graphSource: "git:../tools-b" },
-    "file URL in graph": { graphSource: "git:file:///example/tools-b" },
-    "dot segment in graph remote": { graphSource: "git:https://github.com/example/../example/tools-b.git" },
-    "non-default HTTPS port": { graphSource: "git:https://github.com:8443/example/tools-b.git" },
-    "disjoint normalized GitHub remote": {
-      graphSource: "git:https://reader@WWW.GITHUB.COM:443/Example/Tools-B.git/",
-      disjoint: true,
-      lookup: true,
-    },
-    "previous GitHub name in pin": {
-      pinSource: "github:previous-owner/tools",
-      graphSource: "git:https://github.com/example/tools-a.git",
-      lookup: true,
-    },
-    "previous GitHub name in graph": { graphSource: "github:previous-owner/tools", lookup: true },
-    "GitHub network failure": { lookup: true, lookupFailure: "network" },
-    "command provider network failure": { lookup: true, lookupFailure: "network", commandProvider: true },
-    "GitHub repository missing": { lookup: true, lookupFailure: "missing" },
-    "GitHub API rate limit": { lookup: true, lookupFailure: "rate limit" },
-    "invalid GitHub repository ID": { lookup: true, lookupFailure: "invalid ID" },
-  };
+  const concurrentPinCases = [
+    "no confirmation", "confirmed", "wrong SHA", "abbreviated SHA", "no journal", "truncated journal",
+    "declared config", "another config field", "another file", "formatting only", "incompatible merge parent",
+    "another pin commit", "no config change", "ordinary mutation", "root lock", "changed unchanged-lock",
+    "provider failure after confirmation", "confirmed with a resolved runtime journal",
+  ] as const;
   const retryActions = ["finalize", "recover"] as const;
 
-  it.each([
-    ...[
-      "disjoint pin", "disjoint pin recovery", "owned config", "owned config without journal", "formatting only", "incompatible merge parent",
-      "fresh root lock", "fresh profile lock", "pending root lock", "dependent profile lock", "dependent unchanged lock", "declared unchanged lock",
-    ].map((kind) => ({ kind, retryAction: undefined })),
-    ...Object.keys(pinRetryCases).flatMap((kind) => retryActions.map((retryAction) => ({ kind, retryAction }))),
-  ])("checks intervening config changes for graph locks ($kind, $retryAction)", async ({ kind, retryAction }) => {
-    const { repo, globalRoot, stateRoot } = await pathScopedRepo();
-    const { pinSource, graphSource, edge, disjoint = false, lookup, lookupFailure, commandProvider } = pinRetryCases[kind] ?? {};
-    const repositoryIds = new Map([
-      ["/repos/example/tools-a", 101], ["/repos/example/tools-b", 102], ["/repos/previous-owner/tools", 101],
-    ]);
-    const fetchRepository = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-      if (lookupFailure === "network") throw new TypeError("Network unavailable");
-      const { origin, pathname } = new URL(String(input));
-      if (origin !== "https://api.github.com") throw new Error("Unexpected API origin");
-      if (pathname === "/repos/example/tools-b") {
-        if (lookupFailure === "missing") return new Response(null, { status: 404 });
-        if (lookupFailure === "rate limit") return new Response(null, { status: 429 });
-        if (lookupFailure === "invalid ID") return Response.json({ id: "102" });
+  it.each(retryActions.flatMap((action) => concurrentPinCases.map((kind) => ({ action, kind }))))(
+    "requires a valid concurrent pin confirmation ($action, $kind)", async ({ action, kind }) => {
+      const { repo, globalRoot, stateRoot } = await pathScopedRepo();
+      const configPath = workspaceConfigPath(repo);
+      const config = JSON.parse(await readFile(configPath, "utf8"));
+      // The lock uses the pinned package. The operator owns the judgment about the pin.
+      const source = "github:example/tools";
+      config.packages = [{ name: "tools", source, driver: "git", mode: "pinned", requestedRef: "1".repeat(40) }];
+      await commitExternal(repo, ".agentwheel/config.json", JSON.stringify(config));
+
+      const profile = "profiles/example";
+      const inProfile = kind !== "root lock" && kind !== "ordinary mutation";
+      const path = inProfile ? `${profile}/.agentwheel/locks/profile.graph-lock.json`
+        : kind === "root lock" ? ".agentwheel/locks/root.graph-lock.json" : "notes.txt";
+      if (inProfile) {
+        await commitExternal(repo, `${profile}/.agentwheel/config.json`,
+          JSON.stringify({ schemaVersion: 4, mutationPolicy: config.mutationPolicy }));
       }
-      const id = repositoryIds.get(pathname);
-      return id === undefined ? new Response(null, { status: 404 }) : Response.json({ id });
-    });
-    const configPath = workspaceConfigPath(repo);
-    const config = JSON.parse(await readFile(configPath, "utf8"));
-    const terminalCalls = join(globalRoot, "terminal-calls");
-    if (commandProvider) {
-      const script = join(globalRoot, "provider.mjs");
-      await writeFile(script, `
-import { appendFileSync } from "node:fs";
-let input = "";
-for await (const chunk of process.stdin) input += chunk;
-const { action, operationId } = JSON.parse(input);
-if (action === "finalize" || action === "recover") {
-  appendFileSync(${JSON.stringify(terminalCalls)}, action + "\\n");
-  process.exit(1);
-}
-console.log(JSON.stringify({ protocolVersion: 1, providerId: "fixture", action, operationId, ok: true,
-  status: action === "check" ? "ready" : "prepared" }));
-`);
-      config.mutationPolicy.revisioning.provider = {
-        kind: "command", id: "fixture", command: [process.execPath, script], executableSha256: nodeExecutableSha256,
-        trustBoundary: "entrypoint", protocolVersion: 1, headLease: "path-scoped",
-      };
-    }
-    config.packages = ["tools-a", "tools-b"].map((name) => ({
-      name, source: name === "tools-a" && pinSource ? pinSource : `github:example/${name}`,
-      driver: "git", mode: "pinned", requestedRef: "1".repeat(40),
-    }));
-    const configBytes = JSON.stringify(config);
-    await commitExternal(repo, ".agentwheel/config.json", configBytes);
-    const rootLock = kind === "fresh root lock" || kind === "pending root lock";
-    const path = rootLock ? ".agentwheel/locks/root.graph-lock.json"
-      : "profiles/example/.agentwheel/locks/profile.graph-lock.json";
-    if (!rootLock) await commitExternal(repo, "profiles/example/.agentwheel/config.json",
-      JSON.stringify({ schemaVersion: 4, mutationPolicy: config.mutationPolicy }));
-    const lock = emptyGraphLock("example");
-    const name = rootLock || kind === "dependent profile lock" || kind === "dependent unchanged lock" ? "tools-a" : "tools-b";
-    const graphRemote = graphSource ?? `git:https://github.com/example/${name}.git`;
-    const source = `${graphRemote}#${"1".repeat(40)}`;
-    lock.canonical.nodes.push({
-      id: name, name: "resolved-package", version: "1.0.0", source, normalizedSource: source, driver: "git",
-      mode: "pinned", sourceHash: "a".repeat(64), requiredBy: [], selected: ["skills/example"],
-    });
-    if (edge) {
-      const parentSource = `git:https://github.com/example/parent.git#${"1".repeat(40)}`;
+      const lock = emptyGraphLock("example");
       lock.canonical.nodes.push({
-        ...lock.canonical.nodes[0]!, id: "parent", name: "parent", source: parentSource, normalizedSource: parentSource,
+        id: "tools", name: "tools", version: "1.0.0", source, normalizedSource: source, driver: "git",
+        mode: "pinned", sourceHash: "a".repeat(64), requiredBy: [], selected: ["skills/example"],
       });
-      lock.canonical.edges.push({
-        from: "parent", to: name, alias: edge.alias, source: edge.source ?? graphRemote, normalizedSource: source,
-        mode: "pinned", optional: false, selected: ["skills/example"],
+      const before = JSON.stringify(emptyGraphLock("original"));
+      const after = JSON.stringify(lock);
+      const anticipatedPaths = [join(repo, path)];
+      const declaresConfig = kind === "declared config" || kind === "truncated journal";
+      if (declaresConfig) anticipatedPaths.push(configPath);
+      const unchanged = `${profile}/.agentwheel/locks/unchanged.graph-lock.json`;
+      if (kind === "changed unchanged-lock") {
+        await commitExternal(repo, unchanged, before);
+        anticipatedPaths.push(join(repo, unchanged));
+      }
+      await commitExternal(repo, path, before);
+      const originalHead = (await git(repo, ["rev-parse", "HEAD"])).trim();
+
+      const mutation = await GovernedMutation.begin({
+        workspaceRoot: inProfile ? join(repo, profile) : repo,
+        globalRoot,
+        commandName: kind === "ordinary mutation" ? "agentwheel add" : "agentwheel install",
+        reason: "Revise graph lock",
+        anticipatedPaths,
       });
-    }
-    const before = JSON.stringify(emptyGraphLock("example"));
-    const unchangedPath = "profiles/example/.agentwheel/locks/unchanged.graph-lock.json";
-    const declaresAnotherLock = kind === "dependent unchanged lock" || kind === "declared unchanged lock";
-    if (declaresAnotherLock) await commitExternal(repo, unchangedPath, JSON.stringify(lock));
-    const after = JSON.stringify(kind === "dependent unchanged lock" ? emptyGraphLock("updated") : lock);
-    await commitExternal(repo, path, before);
-    const anticipatedPaths = [join(repo, path)];
-    if (kind === "owned config" || kind === "owned config without journal") anticipatedPaths.push(configPath);
-    if (declaresAnotherLock) anticipatedPaths.push(join(repo, unchangedPath));
+      if (kind === "confirmed with a resolved runtime journal") {
+        await mutation!.transitionRuntimeJournal({
+          path: join(globalRoot, "runtime-journal.json"),
+          transport: "local",
+          transportDescription: "local",
+          journalDigest: "a".repeat(64),
+        }, "resolved");
+      }
+      await writeFile(join(repo, path), after);
+      const hook = join(repo, ".git", "hooks", "pre-commit");
+      await writeFile(hook, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+      await expect(mutation!.complete()).rejects.toThrow(/commit-pending.*pre-commit/i);
+      const pending = await readMutationReceipt(mutation!.operationId);
+      expect(pending.status).toBe("commit-pending");
+      expect(pending.paths).toEqual([{ path, beforeSha256: sha256(Buffer.from(before)), afterSha256: sha256(Buffer.from(after)) }]);
+      await rm(hook);
 
-    const mutation = await GovernedMutation.begin({
-      workspaceRoot: rootLock ? repo : join(repo, "profiles/example"),
-      globalRoot,
-      commandName: "agentwheel install",
-      reason: "Revise graph lock",
-      anticipatedPaths,
-    });
-    await writeFile(join(repo, path), after);
-    const pinned = structuredClone(config);
-    pinned.packages[0].requestedRef = "2".repeat(40);
-    const pinnedBytes = JSON.stringify(pinned);
-    if (kind === "fresh root lock" || kind === "fresh profile lock") {
-      await commitExternal(repo, ".agentwheel/config.json", pinnedBytes);
-      const pinHead = await git(repo, ["rev-parse", "HEAD"]);
-      await expect(mutation!.complete()).rejects.toThrow(/overlaps protected/);
-      expect(await git(repo, ["rev-parse", "HEAD"])).toBe(pinHead);
-      expect(fetchRepository).not.toHaveBeenCalled();
-      return;
-    }
+      const journalPath = join(stateRoot, "declarations", `${pending.operationId}.jsonl`);
+      if (kind === "no journal") await rm(journalPath);
+      if (kind === "truncated journal") {
+        await writeFile(journalPath, `${JSON.stringify({ path })}\n`);
+      }
 
-    const hook = join(repo, ".git", "hooks", "pre-commit");
-    await writeFile(hook, "#!/bin/sh\nexit 1\n");
-    await chmod(hook, 0o755);
-    const interruption = commandProvider ? /commit-pending.*exited 1/i : /commit-pending.*pre-commit/i;
-    await expect(mutation!.complete()).rejects.toThrow(interruption);
-    const pending = await readMutationReceipt(mutation!.operationId);
-    expect(pending.status).toBe("commit-pending");
-    expect(pending.paths).toEqual([{ path, beforeSha256: sha256(Buffer.from(before)), afterSha256: sha256(Buffer.from(after)) }]);
-    await rm(hook);
+      const pinned = structuredClone(config);
+      pinned.packages[0].requestedRef = "2".repeat(40);
+      if (kind === "another config field") pinned.bootstrapSkills = !config.bootstrapSkills;
+      if (kind === "incompatible merge parent") {
+        await git(repo, ["switch", "-c", "side"]);
+        const changedPolicy = structuredClone(config);
+        changedPolicy.mutationPolicy.reason = "optional";
+        await commitExternal(repo, ".agentwheel/config.json", JSON.stringify(changedPolicy));
+        await git(repo, ["switch", "main"]);
+        await git(repo, ["merge", "--no-commit", "--no-ff", "-s", "ours", "side"]);
+      }
+      const pinnedBytes = kind === "formatting only" ? JSON.stringify(config, null, 2) : JSON.stringify(pinned);
+      if (kind === "another file") {
+        await writeFile(join(repo, "other.txt"), "also changed\n");
+        await git(repo, ["add", "other.txt"]);
+      }
+      if (kind !== "no config change") await commitExternal(repo, ".agentwheel/config.json", pinnedBytes);
+      const pinCommit = (await git(repo, ["rev-parse", "HEAD"])).trim();
+      if (kind === "another pin commit") {
+        pinned.packages[0].requestedRef = "3".repeat(40);
+        await commitExternal(repo, ".agentwheel/config.json", JSON.stringify(pinned));
+      }
+      if (kind === "changed unchanged-lock") await commitExternal(repo, unchanged, JSON.stringify(emptyGraphLock("changed")));
+      const head = (await git(repo, ["rev-parse", "HEAD"])).trim();
+      const configBeforeRetry = await readFile(configPath, "utf8");
+      const fetchRepository = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected network request"));
+      const retry = (sha?: string) => resumeMutation(pending.operationId, action, { acceptConcurrentPin: sha });
 
-    const interveningBytes = kind === "formatting only" ? JSON.stringify(config, null, 2)
-      : kind === "declared unchanged lock" ? configBytes : pinnedBytes;
-    if (kind === "incompatible merge parent") {
-      await git(repo, ["switch", "-c", "side"]);
-      const changedPolicy = structuredClone(config);
-      changedPolicy.mutationPolicy.reason = "optional";
-      await commitExternal(repo, ".agentwheel/config.json", JSON.stringify(changedPolicy));
-      await git(repo, ["switch", "main"]);
-      await git(repo, ["merge", "--no-commit", "--no-ff", "-s", "ours", "side"]);
-    }
-    if (kind === "declared unchanged lock") {
-      await commitExternal(repo, unchangedPath, JSON.stringify(emptyGraphLock("external")));
-    } else {
-      await commitExternal(repo, ".agentwheel/config.json", interveningBytes);
-    }
-    const pinHead = (await git(repo, ["rev-parse", "HEAD"])).trim();
-    expect((await git(repo, ["diff", "--name-only"])).trim()).toBe(path);
+      const hint = `--accept-concurrent-pin ${pinCommit}`;
+      const errors = {
+        "no confirmation": new RegExp(`\\.agentwheel/config\\.json.*${pinCommit}.*${hint}`),
+        "wrong SHA": new RegExp(hint),
+        "abbreviated SHA": /full 40-character/,
+        "no journal": /complete declaration journal/,
+        "truncated journal": /complete declaration journal/,
+        "declared config": /config\.json.*declared it/,
+        "another config field": /overlaps protected path/,
+        "another file": /overlaps protected path/,
+        "formatting only": /overlaps protected path/,
+        "incompatible merge parent": new RegExp(`overlaps protected path.*${pinCommit}`),
+        "another pin commit": new RegExp(`overlaps protected path.*${head}`),
+        "no config change": /did not match a concurrent pin/,
+        "ordinary mutation": /requires a pending profile graph-lock mutation/,
+        "root lock": /requires a pending profile graph-lock mutation/,
+        "changed unchanged-lock": /overlaps protected path/,
+      };
+      if (kind !== "confirmed" && kind !== "provider failure after confirmation"
+        && kind !== "confirmed with a resolved runtime journal") {
+        const supplied = kind === "no confirmation" ? undefined : kind === "wrong SHA" ? originalHead
+          : kind === "abbreviated SHA" ? pinCommit.slice(0, 7) : pinCommit;
+        await expect(retry(supplied)).rejects.toThrow(errors[kind]);
+        const rejected = await readMutationReceipt(pending.operationId);
+        expect(rejected.status).toBe("commit-pending");
+        expect(rejected.concurrentPinAcceptances).toBeUndefined();
+        expect((await git(repo, ["rev-parse", "HEAD"])).trim()).toBe(head);
+        expect(await readFile(configPath, "utf8")).toBe(configBeforeRetry);
+        expect(await readFile(join(repo, path), "utf8")).toBe(after);
+        expect(fetchRepository).not.toHaveBeenCalled();
+        return;
+      }
 
-    const action = retryAction ?? (kind === "pending root lock" || kind === "dependent profile lock" || kind === "disjoint pin recovery"
-      ? "recover" : "finalize");
-    if (kind === "owned config without journal") {
-      await expect(resumeMutation(pending.operationId, action)).rejects.toThrow(/overlaps protected/);
-      await rm(join(stateRoot, "declarations", `${pending.operationId}.jsonl`));
-    }
-    if (!disjoint && kind !== "disjoint pin" && kind !== "disjoint pin recovery") {
-      const expectedError = kind === "incompatible merge parent" ? new RegExp(`overlaps protected.*${pinHead}`) : /overlaps protected/;
-      await expect(resumeMutation(pending.operationId, action)).rejects.toThrow(expectedError);
-      if (lookup === true) expect(fetchRepository).toHaveBeenCalled();
-      if (lookup === false) expect(fetchRepository).not.toHaveBeenCalled();
-      if (commandProvider) expect(await readFile(terminalCalls, "utf8")).toBe("finalize\n");
-      expect((await git(repo, ["rev-parse", "HEAD"])).trim()).toBe(pinHead);
-      expect(await readFile(configPath, "utf8")).toBe(interveningBytes);
+      let previousAcceptance;
+      if (kind === "provider failure after confirmation") {
+        await writeFile(hook, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+        await expect(retry(pinCommit)).rejects.toThrow(/pre-commit/i);
+        previousAcceptance = (await readMutationReceipt(pending.operationId)).concurrentPinAcceptances;
+        expect(previousAcceptance).toHaveLength(1);
+        await rm(hook);
+        await expect(retry()).rejects.toThrow(hint);
+      }
+      const recovered = await retry(pinCommit);
+      expect(recovered.status).toBe("succeeded");
+      expect(recovered.expectedHead).toBe(pending.expectedHead);
+      expect(recovered.provider).toEqual(pending.provider);
+      expect(recovered.paths).toEqual(pending.paths);
+      expect(recovered.concurrentPinAcceptances).toEqual([{
+        commitSha: pinCommit, path: ".agentwheel/config.json", acceptedAt: expect.any(String),
+      }]);
+      expect(new Date(recovered.concurrentPinAcceptances![0]!.acceptedAt).toISOString())
+        .toBe(recovered.concurrentPinAcceptances![0]!.acceptedAt);
+      expect((await readMutationReceipt(pending.operationId)).concurrentPinAcceptances).toEqual(recovered.concurrentPinAcceptances);
+      if (previousAcceptance) expect(recovered.concurrentPinAcceptances).toEqual(previousAcceptance);
+      expect((await git(repo, ["rev-parse", "HEAD^"])).trim()).toBe(pinCommit);
+      expect((await git(repo, ["diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"])).trim()).toBe(path);
+      expect(await readFile(configPath, "utf8")).toBe(configBeforeRetry);
       expect(await readFile(join(repo, path), "utf8")).toBe(after);
-      expect((await readMutationReceipt(pending.operationId)).status).toBe("commit-pending");
-      return;
-    }
-
-    const recovered = await resumeMutation(pending.operationId, action);
-    expect(fetchRepository).toHaveBeenCalledTimes(2);
-    expect(recovered.status).toBe("succeeded");
-    expect(recovered.expectedHead).toBe(pending.expectedHead);
-    expect(recovered.provider).toEqual(pending.provider);
-    expect(recovered.paths).toEqual(pending.paths);
-    expect((await git(repo, ["rev-parse", "HEAD^"])).trim()).toBe(pinHead);
-    expect((await git(repo, ["diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"])).trim()).toBe(path);
-    expect(await readFile(configPath, "utf8")).toBe(interveningBytes);
-    expect(await readFile(join(repo, path), "utf8")).toBe(after);
-    expect(await git(repo, ["status", "--porcelain"])).toBe("");
-  });
+      expect(await git(repo, ["status", "--porcelain"])).toBe("");
+      expect(fetchRepository).not.toHaveBeenCalled();
+    },
+  );
 
   it("preserves structured terminal provider rejection fields in a commit-pending receipt", async () => {
     const { repo, globalRoot } = await governedRepo();

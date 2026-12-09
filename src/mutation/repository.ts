@@ -2,8 +2,7 @@ import { createHash } from "node:crypto";
 import { lstat, readFile, readlink, readdir } from "node:fs/promises";
 import { dirname, posix, relative, resolve, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { graphLockSchema, type GraphLockCanonical } from "../model/graph-lock.js";
-import { parseGitSource } from "../source/git-source.js";
+import { graphLockSchema } from "../model/graph-lock.js";
 import type { RevisionProviderConfigInput } from "../model/mutation.js";
 import type { RevisionPath } from "./protocol.js";
 import { runProcess } from "./process.js";
@@ -45,11 +44,13 @@ export async function assertGitPreflight(repository: GitRepositoryState): Promis
   }
 }
 
+export const ROOT_CONFIG_PATH = ".agentwheel/config.json";
+
 export interface ProfileLockRetry {
   declarations: string[];
   pendingPaths: RevisionPath[];
-  /** Reuse verified IDs across the preflight and terminal checks of this retry. */
-  repositoryIds: Map<string, number>;
+  journalVerified: boolean;
+  confirmation?: { commitSha: string; matched: boolean };
 }
 
 /** Missing policy retains the v1 exact-HEAD contract, including old durable receipts. */
@@ -79,7 +80,7 @@ async function assertHeadLeaseWithRecovery(
     throw new Error(`Git HEAD lease mismatch: expected ${expectedHead}, found ${head}.`);
   }
   // Trust the original committed policy, never an uncommitted configuration expansion.
-  const config = await runProcess("git", ["-C", repositoryRoot, "show", `${expectedHead}:.agentwheel/config.json`], {
+  const config = await runProcess("git", ["-C", repositoryRoot, "show", `${expectedHead}:${ROOT_CONFIG_PATH}`], {
     allowExitCodes: [0, 128],
   });
   let committedLease: unknown;
@@ -93,10 +94,11 @@ async function assertHeadLeaseWithRecovery(
     allowExitCodes: [0, 1],
   });
   if (ancestor.exitCode !== 0) throw new Error("Git HEAD lease does not descend from expectedHead.");
-  const protectedPaths = [...paths, ".agentwheel/config.json", ".syncwheel/manifest.json"];
+  const protectedPaths = [...paths, ROOT_CONFIG_PATH, ".syncwheel/manifest.json"];
   const commits = (await runProcess("git", ["-C", repositoryRoot, "rev-list", `${expectedHead}..${head}`]))
     .stdout.toString("utf8").trim().split("\n").filter(Boolean);
-  let profileDependencies: ReturnType<typeof readPendingProfileDependencies> | undefined;
+  let verifiedProfileLocks: boolean | undefined;
+  let matchedConfirmation = false;
   for (const commit of commits) {
     // Inspect each commit against every parent, with renames expanded into delete/add.
     // A net diff would miss change/revert and hidden changes on merged branches.
@@ -105,140 +107,71 @@ async function assertHeadLeaseWithRecovery(
     for (const path of touched) {
       if (!protectedPaths.some((protectedPath) => overlaps(path, protectedPath))) continue;
       if (terminalChanges.get(commit)?.has(path)) continue;
-      if (path === ".agentwheel/config.json" && profileLockRetry?.pendingPaths.length) {
-        profileDependencies ??= readPendingProfileDependencies(repositoryRoot, expectedHead, profileLockRetry);
-        const dependencies = await profileDependencies;
-        if (dependencies && await isDisjointPinCommit(repositoryRoot, commit, head, dependencies, profileLockRetry.repositoryIds)) continue;
+      if (path === ROOT_CONFIG_PATH && profileLockRetry && touched.every((entry) => entry === ROOT_CONFIG_PATH)) {
+        verifiedProfileLocks ??= await verifyPendingProfileLocks(repositoryRoot, expectedHead, profileLockRetry);
+        if (verifiedProfileLocks && await isRequestedRefOnlyPinCommit(repositoryRoot, commit, head)) {
+          if (profileLockRetry.confirmation?.commitSha === commit) {
+            matchedConfirmation = true;
+            continue;
+          }
+          throw new Error(
+            `Git HEAD lease overlaps protected path ${path} in intervening commit ${commit}. `
+            + `After verifying the pin is safe for the pending profile locks, retry with --accept-concurrent-pin ${commit}.`,
+          );
+        }
       }
       const proof = recoveryPaths.find((entry) => entry.path === path && paths.includes(path));
-      if (!proof || overlaps(path, ".agentwheel/config.json") || overlaps(path, ".syncwheel/manifest.json")
+      if (!proof || overlaps(path, ROOT_CONFIG_PATH) || overlaps(path, ".syncwheel/manifest.json")
         || await gitPathMode(repositoryRoot, commit, path) !== "100644"
         || await hashHeadPath(repositoryRoot, expectedHead, path) !== proof.beforeSha256
         || await hashHeadPath(repositoryRoot, commit, path) !== proof.afterSha256
         || await hashHeadPath(repositoryRoot, head, path) !== proof.afterSha256
         || await hashWorkingPath(repositoryRoot, path) !== proof.afterSha256) {
-        throw new Error(`Git HEAD lease overlaps protected paths in intervening commit ${commit}.`);
+        throw new Error(`Git HEAD lease overlaps protected path ${path} in intervening commit ${commit}.`);
       }
     }
   }
+  if (matchedConfirmation && profileLockRetry?.confirmation) profileLockRetry.confirmation.matched = true;
 }
 
-interface ProfileDependencies {
-  selectors: Set<string>;
-  repositoryNames: Set<string>;
+export function hasProfileLockRetryPaths({ declarations, pendingPaths }: ProfileLockRetry): boolean {
+  return pendingPaths.length > 0
+    && declarations.every((path) => /^profiles\/[^/]+\/\.agentwheel\/locks\/.+\.graph-lock\.json$/u.test(path))
+    && pendingPaths.every((entry) => entry.afterSha256 !== null && declarations.includes(entry.path));
 }
 
-async function readPendingProfileDependencies(
+async function verifyPendingProfileLocks(
   repositoryRoot: string,
   expectedHead: string,
-  { declarations, pendingPaths }: ProfileLockRetry,
-): Promise<ProfileDependencies | undefined> {
-  const isProfileLockPath = (path: string) => /^profiles\/[^/]+\/\.agentwheel\/locks\/.+\.graph-lock\.json$/u.test(path);
-  if (!declarations.every(isProfileLockPath)
-    || pendingPaths.some((entry) => entry.afterSha256 === null || !declarations.includes(entry.path))) return undefined;
-
-  const pendingByPath = new Map(pendingPaths.map((entry) => [entry.path, entry]));
-  const dependencies: ProfileDependencies = { selectors: new Set(), repositoryNames: new Set() };
+  retry: ProfileLockRetry,
+): Promise<boolean> {
+  if (!retry.journalVerified || !hasProfileLockRetryPaths(retry)) return false;
+  const pendingByPath = new Map(retry.pendingPaths.map((entry) => [entry.path, entry]));
   try {
-    for (const path of declarations) {
+    for (const path of retry.declarations) {
       const entry = pendingByPath.get(path);
       const absolute = resolve(repositoryRoot, path);
-      if (!(await lstat(absolute)).isFile()) return undefined;
+      if (!(await lstat(absolute)).isFile()) return false;
       const after = await readFile(absolute);
       const afterHash = sha256(after);
-      if (entry && afterHash !== entry.afterSha256) return undefined;
-      const snapshots: Buffer[] = [after];
+      if (entry && afterHash !== entry.afterSha256) return false;
+      graphLockSchema.parse(JSON.parse(after.toString("utf8")));
       if (entry?.beforeSha256 !== null) {
         const before = (await runProcess("git", ["-C", repositoryRoot, "show", `${expectedHead}:${path}`])).stdout;
-        if (sha256(before) !== (entry?.beforeSha256 ?? afterHash)) return undefined;
-        if (entry) snapshots.push(before);
-      }
-      for (const bytes of snapshots) {
-        const { canonical } = graphLockSchema.parse(JSON.parse(bytes.toString("utf8")));
-        if (!collectProfileDependencies(canonical, dependencies)) return undefined;
+        if (sha256(before) !== (entry?.beforeSha256 ?? afterHash)) return false;
+        if (entry) graphLockSchema.parse(JSON.parse(before.toString("utf8")));
       }
     }
+    return true;
   } catch {
-    // Without receipt-verified dependency evidence, a root-config change remains an overlap.
-    return undefined;
+    // A missing or unverifiable lock cannot qualify for confirmation.
+    return false;
   }
-  return dependencies;
 }
 
-/** Collect all package selectors and require a known repository for every resolved node. */
-function collectProfileDependencies(
-  { roots, nodes, edges, includeEdges }: GraphLockCanonical,
-  { selectors, repositoryNames }: ProfileDependencies,
-): boolean {
-  const nodeIds = new Set(nodes.map(({ id }) => id));
-  if (nodeIds.size !== nodes.length || nodes.some(({ driver }) => driver !== "git")
-    || roots.some(({ graphNodeId }) => !nodeIds.has(graphNodeId))
-    || edges.some(({ from, to }) => !nodeIds.has(from) || !nodeIds.has(to))
-    || includeEdges.some(({ fromNodeId, toNodeId }) => !nodeIds.has(fromNodeId) || !nodeIds.has(toNodeId))) return false;
-
-  for (const { rootId } of roots) selectors.add(rootId);
-  for (const { name, id } of nodes) {
-    selectors.add(name);
-    selectors.add(id);
-  }
-  for (const { alias } of [...edges, ...includeEdges]) selectors.add(alias);
-
-  // An edge can retain a declared selector (e.g. a registry name) alongside its resolved node.
-  const gitSources = new Set(nodes.map(({ source }) => source));
-  for (const { source, normalizedSource } of [...roots, ...nodes, ...edges]) {
-    for (const value of [source, normalizedSource]) {
-      const selector = value.trim();
-      selectors.add(selector);
-      const registry = /^registry:([^:]+)(?::(.+))?$/u.exec(selector);
-      if (registry?.[1]) selectors.add(registry[1].trim());
-      const remote = registry?.[2] ?? selector;
-      if (/^(?:github|git):/u.test(remote)) gitSources.add(remote);
-    }
-  }
-  for (const source of gitSources) {
-    const name = githubRepositoryName(source);
-    if (!name) return false;
-    repositoryNames.add(name);
-  }
-  return true;
-}
-
-const defaultGitPorts = new Map([["http", 80], ["https", 443], ["ssh", 22], ["git", 9418]]);
-
-/** Normalize known GitHub endpoints for name comparison and REST API lookup. */
-function githubRepositoryName(source: string): string | undefined {
-  const { url } = parseGitSource(source.trim());
-  if (!/^[!-~]+$/u.test(url) || /[\\?#]/u.test(url)) return undefined;
-  const explicit = /^(?<scheme>https?|ssh|git):\/\/(?:[^/@]+@)?(?<host>[a-z0-9.-]+)(?::(?<port>[0-9]+))?\/(?<path>.+)$/iu.exec(url)?.groups;
-  const scp = /^(?:[\w.-]+@)?(?<host>[a-z0-9.-]+):(?<path>[^/].*)$/iu.exec(url)?.groups;
-  const remote = explicit ?? scp;
-  if (!remote?.host || !remote.path) return undefined;
-
-  const host = remote.host.toLowerCase().replace(/\.$/u, "");
-  const scheme = remote.scheme?.toLowerCase() ?? "ssh";
-  if (host === "ssh.github.com") {
-    if (scheme !== "ssh" || Number(remote.port) !== 443) return undefined;
-  } else if ((host !== "github.com" && host !== "www.github.com")
-    || (remote.port !== undefined && Number(remote.port) !== defaultGitPorts.get(scheme))) {
-    return undefined;
-  }
-
-  // Inspect the raw path so dot segments and encoded separators cannot disappear during URL parsing.
-  const path = /^([a-z0-9]+(?:-[a-z0-9]+)*)\/([a-z0-9_.-]+)\/?$/iu.exec(remote.path);
-  const repo = path?.[2]?.replace(/\.git$/iu, "");
-  if (!path?.[1] || !repo || repo === "." || repo === "..") return undefined;
-  return `${path[1].toLowerCase()}/${repo.toLowerCase()}`;
-}
-
-/** A pending profile lock can cross unrelated pins only, with every parent checked. */
-async function isDisjointPinCommit(
-  repositoryRoot: string,
-  commit: string,
-  head: string,
-  dependencies: ProfileDependencies,
-  repositoryIds: Map<string, number>,
-): Promise<boolean> {
-  const path = ".agentwheel/config.json";
+/** Validate the pin's config change against every parent of this commit. */
+async function isRequestedRefOnlyPinCommit(repositoryRoot: string, commit: string, head: string): Promise<boolean> {
+  const path = ROOT_CONFIG_PATH;
   const parents = (await runProcess("git", ["-C", repositoryRoot, "rev-list", "--parents", "-n", "1", commit]))
     .stdout.toString("utf8").trim().split(/\s+/u).slice(1);
   if (parents.length === 0 || await gitPathMode(repositoryRoot, commit, path) !== "100644") return false;
@@ -250,14 +183,14 @@ async function isDisjointPinCommit(
     if (await gitPathMode(repositoryRoot, parent, path) !== "100644") return false;
     const before = await readCommittedConfig(repositoryRoot, parent);
     if (before === after) continue;
-    if (!await isRequestedRefOnlyPin(before, after, dependencies, repositoryIds)) return false;
+    if (!isRequestedRefOnlyPin(before, after)) return false;
     changed = true;
   }
   return changed;
 }
 
 async function readCommittedConfig(repositoryRoot: string, commit: string): Promise<string> {
-  const result = await runProcess("git", ["-C", repositoryRoot, "show", `${commit}:.agentwheel/config.json`]);
+  const result = await runProcess("git", ["-C", repositoryRoot, "show", `${commit}:${ROOT_CONFIG_PATH}`]);
   return result.stdout.toString("utf8");
 }
 
@@ -265,26 +198,22 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-async function isRequestedRefOnlyPin(
-  before: string, after: string, dependencies: ProfileDependencies, repositoryIds: Map<string, number>,
-): Promise<boolean> {
+function isRequestedRefOnlyPin(before: string, after: string): boolean {
   try {
-    return await isDisjointPinDiff(JSON.parse(before), JSON.parse(after), dependencies, repositoryIds);
+    return isRequestedRefOnlyPinDiff(JSON.parse(before), JSON.parse(after));
   } catch {
     return false;
   }
 }
 
-async function isDisjointPinDiff(
-  before: unknown, after: unknown, dependencies: ProfileDependencies, repositoryIds: Map<string, number>,
-): Promise<boolean> {
+function isRequestedRefOnlyPinDiff(before: unknown, after: unknown): boolean {
   if (!isRecord(before) || !isRecord(after) || before.schemaVersion !== 4 || after.schemaVersion !== 4) return false;
   const { packages: oldPackages, ...oldConfig } = before;
   const { packages: newPackages, ...newConfig } = after;
   if (!isDeepStrictEqual(oldConfig, newConfig) || !Array.isArray(oldPackages) || !Array.isArray(newPackages)
     || oldPackages.length !== newPackages.length) return false;
   const names = new Set<string>();
-  const pinRepositories = new Set<string>();
+  let changed = false;
   for (let index = 0; index < oldPackages.length; index += 1) {
     const oldPackage: unknown = oldPackages[index];
     const newPackage: unknown = newPackages[index];
@@ -298,46 +227,10 @@ async function isDisjointPinDiff(
     if (oldPackage.driver !== "git" || oldPackage.mode !== "pinned"
       || typeof oldRef !== "string" || !/^[a-f0-9]{40}$/iu.test(oldRef)
       || typeof newRef !== "string" || !/^[a-f0-9]{40}$/iu.test(newRef)
-      || typeof oldPackage.source !== "string"
-      || dependencies.selectors.has(oldPackage.name)
-      || dependencies.selectors.has(oldPackage.source.trim())) return false;
-    const name = githubRepositoryName(oldPackage.source);
-    if (!name || dependencies.repositoryNames.has(name)) return false;
-    pinRepositories.add(name);
+      || typeof oldPackage.source !== "string") return false;
+    changed = true;
   }
-  if (pinRepositories.size === 0) return false;
-
-  const pinIds = new Set<number>();
-  for (const name of pinRepositories) {
-    const id = await resolveGitHubRepositoryId(name, repositoryIds);
-    if (id === undefined) return false;
-    pinIds.add(id);
-  }
-  for (const name of dependencies.repositoryNames) {
-    const id = await resolveGitHubRepositoryId(name, repositoryIds);
-    if (id === undefined || pinIds.has(id)) return false;
-  }
-  return true;
-}
-
-async function resolveGitHubRepositoryId(name: string, repositoryIds: Map<string, number>): Promise<number | undefined> {
-  const cached = repositoryIds.get(name);
-  if (cached !== undefined) return cached;
-
-  const apiOrigin = "https://api.github.com";
-  const headers: Record<string, string> = { accept: "application/vnd.github+json" };
-  if (process.env.GH_TOKEN) headers.authorization = `Bearer ${process.env.GH_TOKEN}`;
-  const response = await fetch(`${apiOrigin}/repos/${name}`, { headers, signal: AbortSignal.timeout(5_000) });
-  // Renames and transfers can redirect to a repository endpoint on the same API host.
-  if (!response.ok || (response.redirected && new URL(response.url).origin !== apiOrigin)) {
-    await response.body?.cancel();
-    return undefined;
-  }
-  const repository: unknown = await response.json();
-  if (!isRecord(repository) || typeof repository.id !== "number"
-    || !Number.isSafeInteger(repository.id) || repository.id <= 0) return undefined;
-  repositoryIds.set(name, repository.id);
-  return repository.id;
+  return changed;
 }
 
 function overlaps(left: string, right: string): boolean {

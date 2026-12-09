@@ -2026,9 +2026,10 @@ for (const action of ["finalize", "recover"] as const) {
     .description(`${action} one verified successful governed mutation idempotently`)
     .argument("<operation-id>", "mutation operation id")
     .option("--fleet <id>", "registered fleet for verified native maintenance recovery")
+    .option("--accept-concurrent-pin <commit-sha>", "confirm the exact pin commit for a pending profile graph lock")
     .option("--json", "print the updated receipt as JSON", false)
     .action(async (operationId, options) => {
-      const receipt = await resumeMutation(operationId, action);
+      const receipt = await resumeMutation(operationId, action, { acceptConcurrentPin: options.acceptConcurrentPin });
       if (options.json) return console.log(JSON.stringify(receipt, null, 2));
       printMutationReceipt(receipt);
     });
@@ -5920,6 +5921,9 @@ function printMutationReceipt(receipt: MutationReceipt): void {
   console.log(`Paths: ${receipt.paths.length === 0 ? "none" : receipt.paths.map((entry) => entry.path).join(", ")}`);
   if (receipt.providerResponse && "productCommitSha" in receipt.providerResponse && receipt.providerResponse.productCommitSha) {
     console.log(`Product commit: ${receipt.providerResponse.productCommitSha}`);
+  }
+  for (const pin of receipt.concurrentPinAcceptances ?? []) {
+    console.log(`Concurrent pin accepted: ${pin.commitSha} ${pin.path} (${pin.acceptedAt})`);
   }
   for (const line of mutationHandoffLines(receipt)) console.log(line);
   if (receipt.error) console.log(`Error: ${receipt.error}`);

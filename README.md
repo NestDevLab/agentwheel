@@ -642,8 +642,16 @@ agentwheel install --reason "Install the reviewed artifact set"
 agentwheel mutation list
 agentwheel mutation show <operation-id>
 agentwheel mutation finalize <operation-id>
+agentwheel mutation recover <operation-id>
 agentwheel mutation recover-runtime <operation-id>
 ```
+
+A concurrent pin to `.agentwheel/config.json` blocks retries for pending profile graph locks by
+default. If you have checked that the pin is safe for the pending locks, retry with
+`agentwheel mutation finalize <operation-id> --accept-concurrent-pin <commit-sha>` or
+`agentwheel mutation recover <operation-id> --accept-concurrent-pin <commit-sha>` using the full
+40-character lowercase SHA from the error. Agentwheel checks the pin-only change and the complete
+declaration journal, then records the confirmation in the mutation receipt.
 
 See [the v1 revision-provider specification](docs/specs/revision-provider-v1.md) for configuration,
 the JSON protocol, crash recovery, and fail-closed boundaries.

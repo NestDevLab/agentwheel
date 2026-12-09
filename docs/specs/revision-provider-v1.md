@@ -53,32 +53,34 @@ removed/added paths; change-and-revert history remains an overlap even when the 
 Exact product paths and before/after hashes are still verified. Branch and index compare-and-swap,
 hooks, reason/trailers, and apply-journal verification remain mandatory.
 
-Only an explicit finalize or recover retry of a pending profile graph-lock mutation can cross a
-root-config pin commit. The original declaration journal must contain only profile graph locks
-under `profiles/<profile>/.agentwheel/locks/` and include every receipt delta. A missing journal
-blocks the exception. A root-config declaration also blocks the exception even when the file
-produced no delta. The lock snapshots must match their receipt hashes or, for unchanged locks,
-remain identical to the original Git bytes. A pin is protected when its name or source matches
-a package selector in any of those graphs, including dependency edge aliases and sources, or
-when its Git repository appears anywhere in those graphs. Matching normalized GitHub names
-establish overlap without an API call. Normalization folds GitHub hostname aliases and owner/repo
-casing and ignores user information, the default port, the trailing slash, and the `.git` suffix.
-Different names require a verified numeric repository `id` for the pin and every Git repository
-in the graphs. The retry resolves these IDs with GitHub REST `GET /repos/{owner}/{repo}`, following
-GitHub API redirects for repository renames or transfers and using `GH_TOKEN` when set. The pin
-is disjoint only if its ID differs from every graph repository ID. Unsupported hosts, local
-sources, ambiguous paths, and lookups without a valid ID (including network failures, API errors,
-rate limits, and 404s) block the exception. IDs are held in memory for the current retry only.
-Ordinary mutations perform no repository ID lookups.
+A concurrent commit to the root `.agentwheel/config.json` blocks a pending profile graph-lock
+retry by default. For an eligible pin, the error shows its commit SHA and path. Inspect the
+commit and verify that the pin is safe for the pending locks, then confirm that exact commit with
+`agentwheel mutation finalize <operation-id> --accept-concurrent-pin <commit-sha>` or
+`agentwheel mutation recover <operation-id> --accept-concurrent-pin <commit-sha>`.
+Use the full 40-character lowercase Git commit SHA. Agentwheel leaves the dependency judgment
+to the operator and validates the confirmation from local Git history.
 
-For other packages, only `requestedRef` on existing Git packages in explicit pinned mode may
-change between full 40-hex commit IDs. Package order, names, count and every other configuration
-field must remain semantically identical. Each intervening commit is checked against every parent
-and a formatting-only change against any parent is refused. Config must remain a regular
-non-executable file with no symlink ancestors, and its working bytes must match HEAD. Agentwheel
-uses the full declarations for lease verification and keeps only actual deltas in provider requests.
-The retry preserves the receipt's expected HEAD and provider binding. A command provider must
-independently admit such advancement.
+The confirmed commit must touch only `.agentwheel/config.json` and change only `requestedRef`
+on existing Git packages in explicit pinned mode, between full 40-hex commit IDs. Package order,
+names, count and every other configuration field must remain semantically identical. The file
+must remain regular and non-executable with no symlink ancestors, and its working bytes must
+match HEAD. Each intervening commit is checked against every parent. A formatting-only change
+against any parent or another config-changing commit blocks the retry.
+
+The complete declaration journal must match the digest recorded in the pending receipt. It must
+contain only profile graph locks under `profiles/<profile>/.agentwheel/locks/` and include every
+receipt delta. Declaring the root config blocks confirmation even when it produced no delta.
+The lock snapshots must match the receipt hashes or, for unchanged locks, remain identical to
+the original Git bytes. Existing receipts without the journal digest remain readable and retain
+ordinary retry behavior.
+
+Agentwheel records the confirmed SHA, path, and timestamp in the durable receipt before
+requesting provider completion. Inspect the record with `agentwheel mutation show`. If completion
+fails, a new retry that crosses the same pin needs the same flag again. Agentwheel uses the full
+declarations for lease verification and keeps only actual deltas in provider requests. The retry
+preserves the receipt's expected HEAD and provider binding. A command provider must independently
+admit such advancement.
 
 A widened lease requires both the original receipt's provider policy and
 `mutationPolicy.revisioning.provider.headLease` in the repository-root

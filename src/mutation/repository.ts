@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { lstat, readFile, readlink, readdir } from "node:fs/promises";
 import { dirname, posix, relative, resolve, sep } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { RevisionProviderConfigInput } from "../model/mutation.js";
 import type { RevisionPath } from "./protocol.js";
 import { runProcess } from "./process.js";
@@ -92,6 +93,8 @@ async function assertHeadLeaseWithRecovery(
     for (const path of touched) {
       if (!protectedPaths.some((protectedPath) => overlaps(path, protectedPath))) continue;
       if (terminalChanges.get(commit)?.has(path)) continue;
+      if (path === ".agentwheel/config.json" && !paths.some((owned) => overlaps(path, owned))
+        && await isDisjointPinCommit(repositoryRoot, commit, head)) continue;
       const proof = recoveryPaths.find((entry) => entry.path === path && paths.includes(path));
       if (!proof || overlaps(path, ".agentwheel/config.json") || overlaps(path, ".syncwheel/manifest.json")
         || await gitPathMode(repositoryRoot, commit, path) !== "100644"
@@ -103,6 +106,61 @@ async function assertHeadLeaseWithRecovery(
       }
     }
   }
+}
+
+/** A package pin is data, but all provider, ownership and runtime configuration stays protected. */
+async function isDisjointPinCommit(repositoryRoot: string, commit: string, head: string): Promise<boolean> {
+  const path = ".agentwheel/config.json";
+  const parents = (await runProcess("git", ["-C", repositoryRoot, "rev-list", "--parents", "-n", "1", commit]))
+    .stdout.toString("utf8").trim().split(/\s+/u).slice(1);
+  if (parents.length === 0 || await gitPathMode(repositoryRoot, commit, path) !== "100644") return false;
+  await assertRecoveryFileIdentity(repositoryRoot, commit, head, path);
+  if (await hashWorkingPath(repositoryRoot, path) !== await hashHeadPath(repositoryRoot, head, path)) return false;
+  const after = await readCommittedConfig(repositoryRoot, commit);
+  let changed = false;
+  for (const parent of parents) {
+    if (await gitPathMode(repositoryRoot, parent, path) !== "100644") return false;
+    const before = await readCommittedConfig(repositoryRoot, parent);
+    if (isDeepStrictEqual(before, after)) continue;
+    if (!isRequestedRefOnlyPin(before, after)) return false;
+    changed = true;
+  }
+  return changed;
+}
+
+async function readCommittedConfig(repositoryRoot: string, commit: string): Promise<unknown> {
+  const result = await runProcess("git", ["-C", repositoryRoot, "show", `${commit}:.agentwheel/config.json`]);
+  try { return JSON.parse(result.stdout.toString("utf8")); } catch { return undefined; }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isRequestedRefOnlyPin(before: unknown, after: unknown): boolean {
+  if (!isRecord(before) || !isRecord(after) || before.schemaVersion !== 4 || after.schemaVersion !== 4) return false;
+  const { packages: oldPackages, ...oldConfig } = before;
+  const { packages: newPackages, ...newConfig } = after;
+  if (!isDeepStrictEqual(oldConfig, newConfig) || !Array.isArray(oldPackages) || !Array.isArray(newPackages)
+    || oldPackages.length !== newPackages.length) return false;
+  const names = new Set<string>();
+  let changed = false;
+  for (let index = 0; index < oldPackages.length; index += 1) {
+    const oldPackage: unknown = oldPackages[index];
+    const newPackage: unknown = newPackages[index];
+    if (!isRecord(oldPackage) || !isRecord(newPackage) || typeof oldPackage.name !== "string"
+      || names.has(oldPackage.name)) return false;
+    names.add(oldPackage.name);
+    const { requestedRef: oldRef, ...oldFields } = oldPackage;
+    const { requestedRef: newRef, ...newFields } = newPackage;
+    if (!isDeepStrictEqual(oldFields, newFields)) return false;
+    if (oldRef === newRef) continue;
+    if (oldPackage.driver !== "git" || oldPackage.mode !== "pinned"
+      || typeof oldRef !== "string" || !/^[a-f0-9]{40}$/iu.test(oldRef)
+      || typeof newRef !== "string" || !/^[a-f0-9]{40}$/iu.test(newRef)) return false;
+    changed = true;
+  }
+  return changed;
 }
 
 function overlaps(left: string, right: string): boolean {

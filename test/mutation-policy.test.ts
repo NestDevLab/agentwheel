@@ -112,6 +112,60 @@ describe.sequential("mutation policy and revision provider v1", () => {
       .rejects.toThrow(/overlaps protected/);
   });
 
+  it.each(["policy", "provider", "source", "select", "trust", "runtimes", "addition", "removal", "order",
+    "invalid-old-ref", "invalid-new-ref", "tracking", "implicit-mode", "non-git", "owned-config", "policy-revert", "mode", "symlink", "rename", "dirty-config"])(
+    "rejects requestedRef pin exceptions with %s", async (kind) => {
+      const { repo } = await pathScopedRepo();
+      const config = JSON.parse(await readFile(workspaceConfigPath(repo), "utf8"));
+      config.packages = ["tools-a", "tools-b"].map((name) => ({
+        name, source: `github:example/${name}`, driver: "git", mode: "pinned", requestedRef: "1".repeat(40),
+      }));
+      if (kind === "invalid-old-ref") config.packages[0].requestedRef = "main";
+      if (kind === "tracking") config.packages[0].mode = "tracking";
+      if (kind === "implicit-mode") delete config.packages[0].mode;
+      if (kind === "non-git") config.packages[0].driver = "local";
+      await commitExternal(repo, ".agentwheel/config.json", JSON.stringify(config));
+      const expected = (await git(repo, ["rev-parse", "HEAD"])).trim();
+      const pinned = structuredClone(config);
+      pinned.packages[0].requestedRef = "2".repeat(40);
+      if (kind === "policy" || kind === "policy-revert") pinned.mutationPolicy.reason = "optional";
+      if (kind === "provider") pinned.mutationPolicy.revisioning.provider.id = "another-provider";
+      if (kind === "source") pinned.packages[0].source = "github:example/another-source";
+      if (kind === "select") pinned.packages[0].select = ["skills/another-skill"];
+      if (kind === "trust") pinned.trust = { changed: true };
+      if (kind === "runtimes") pinned.packages[0].runtimes = ["codex"];
+      if (kind === "addition") pinned.packages.push({ ...pinned.packages[0], name: "tools-c" });
+      if (kind === "removal") pinned.packages.pop();
+      if (kind === "order") pinned.packages.reverse();
+      if (kind === "invalid-new-ref") pinned.packages[0].requestedRef = "main";
+      await commitExternal(repo, ".agentwheel/config.json", JSON.stringify(pinned));
+      if (kind === "policy-revert") {
+        pinned.mutationPolicy.reason = config.mutationPolicy.reason;
+        await commitExternal(repo, ".agentwheel/config.json", JSON.stringify(pinned));
+      }
+      if (kind === "mode") {
+        await chmod(workspaceConfigPath(repo), 0o755);
+        await git(repo, ["add", ".agentwheel/config.json"]);
+        await git(repo, ["commit", "-m", "Change config mode"]);
+      }
+      if (kind === "symlink") {
+        await rm(workspaceConfigPath(repo));
+        await symlink("../notes.txt", workspaceConfigPath(repo));
+        await git(repo, ["add", ".agentwheel/config.json"]);
+        await git(repo, ["commit", "-m", "Substitute config identity"]);
+      }
+      if (kind === "rename") {
+        await git(repo, ["mv", ".agentwheel/config.json", ".agentwheel/renamed.json"]);
+        await git(repo, ["commit", "-m", "Move config"]);
+        await git(repo, ["mv", ".agentwheel/renamed.json", ".agentwheel/config.json"]);
+        await git(repo, ["commit", "-m", "Restore config location"]);
+      }
+      if (kind === "dirty-config") await writeFile(workspaceConfigPath(repo), JSON.stringify(config));
+      await expect(assertHeadLease(repo, expected, (await git(repo, ["rev-parse", "HEAD"])).trim(),
+        [kind === "owned-config" ? ".agentwheel/config.json" : "profiles/example/.agentwheel/locks/profile.graph-lock.json"], scopedProvider))
+        .rejects.toThrow();
+    });
+
   it.each(["wrong-hash", "local-drift", "config", "manifest", "revert", "merge", "missing-proof", "undeclared", "before-hash", "legacy", "empty-declarations"])("refuses recovery projection with %s", async (kind) => {
     const { repo } = await (kind === "legacy" ? governedRepo() : pathScopedRepo());
     const path = ".agentwheel/locks/saved.graph-lock.json";
@@ -886,6 +940,54 @@ describe.sequential("mutation policy and revision provider v1", () => {
     expect(recovered.status).toBe("succeeded");
     expect(handlerRuns).toBe(1);
     expect((await git(repo, ["rev-parse", "HEAD"])).trim()).not.toBe(before.trim());
+  });
+
+  it("finalizes a pending profile lock after an unrelated requestedRef-only pin", async () => {
+    const { repo, globalRoot } = await pathScopedRepo();
+    const configPath = workspaceConfigPath(repo);
+    const config = JSON.parse(await readFile(configPath, "utf8"));
+    config.packages = ["tools-a", "tools-b", "tools-c", "tools-d"].map((name) => ({
+      name, source: `github:example/${name}`, driver: "git", mode: "pinned", requestedRef: "1".repeat(40),
+    }));
+    await commitExternal(repo, ".agentwheel/config.json", JSON.stringify(config));
+    const path = "profiles/example/.agentwheel/locks/profile.graph-lock.json";
+    const before = '{"revision":"original"}\n';
+    const after = '{"revision":"installed"}\n';
+    await commitExternal(repo, path, before);
+    const hook = join(repo, ".git", "hooks", "pre-commit");
+    await writeFile(hook, "#!/bin/sh\nexit 1\n");
+    await chmod(hook, 0o755);
+    const mutation = await GovernedMutation.begin({
+      workspaceRoot: repo, globalRoot,
+      commandName: "agentwheel install profile-resources",
+      reason: "Retry completed profile lock revisioning",
+      anticipatedPaths: [join(repo, path)],
+    });
+    declareMutationPath(join(repo, path));
+    await writeFile(join(repo, path), after);
+    await expect(mutation!.complete()).rejects.toThrow(/commit-pending/i);
+    const pending = await readMutationReceipt(mutation!.operationId);
+    expect(pending.status).toBe("commit-pending");
+    expect(pending.paths).toEqual([{ path, beforeSha256: sha256(Buffer.from(before)), afterSha256: sha256(Buffer.from(after)) }]);
+    await rm(hook);
+
+    const pinned = structuredClone(config);
+    for (const pkg of pinned.packages) pkg.requestedRef = "2".repeat(40);
+    await commitExternal(repo, ".agentwheel/config.json", JSON.stringify(pinned));
+    const pinHead = (await git(repo, ["rev-parse", "HEAD"])).trim();
+    expect((await git(repo, ["diff-tree", "--no-commit-id", "--name-only", "-r", pinHead])).trim()).toBe(".agentwheel/config.json");
+    expect((await git(repo, ["diff", "--name-only"])).trim()).toBe(path);
+
+    const recovered = await resumeMutation(pending.operationId, "finalize");
+    expect(recovered.status).toBe("succeeded");
+    expect(recovered.expectedHead).toBe(pending.expectedHead);
+    expect(recovered.provider).toEqual(pending.provider);
+    expect(recovered.paths).toEqual(pending.paths);
+    expect((await git(repo, ["rev-parse", "HEAD^"])).trim()).toBe(pinHead);
+    expect((await git(repo, ["diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"])).trim()).toBe(path);
+    expect(await readFile(configPath, "utf8")).toBe(JSON.stringify(pinned));
+    expect(await readFile(join(repo, path), "utf8")).toBe(after);
+    expect(await git(repo, ["status", "--porcelain"])).toBe("");
   });
 
   it("preserves structured terminal provider rejection fields in a commit-pending receipt", async () => {

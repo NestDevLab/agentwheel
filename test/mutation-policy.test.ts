@@ -1,15 +1,17 @@
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { chmod, mkdtemp, mkdir, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { commandGovernance, commandGovernanceMode, isGovernedCommand, requiresCleanMutationPreflight } from "../src/mutation/commands.js";
 import { GovernedMutation, mergeMutationPolicies, recoverMutationRuntime, resumeMutation } from "../src/mutation/coordinator.js";
+import * as declarations from "../src/mutation/declarations.js";
 import { declareMutationPath } from "../src/mutation/declarations.js";
 import { assertHeadLease, committedRecoveryPaths } from "../src/mutation/repository.js";
+import * as providers from "../src/mutation/providers.js";
 import { invokeRevisionProvider } from "../src/mutation/providers.js";
 import {
   revisionPathSchema,
@@ -22,6 +24,7 @@ import {
   acquireMutationLock,
   createMutationReceipt,
   listMutationReceipts,
+  matchesMutationDeclarationProof,
   mutationStateRoot,
   readMutationReceipt,
   updateMutationReceipt,
@@ -39,6 +42,18 @@ import { workspaceOwnerForRoot } from "../src/model/workspace-owner.js";
 import { localTransport, type TargetTransport } from "../src/transport/index.js";
 import { hashPath, pathExists } from "../src/utils/fs.js";
 
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...fs,
+    async rename(source: Parameters<typeof fs.rename>[0], destination: Parameters<typeof fs.rename>[1]) {
+      if (destination === failedProofRenamePath) throw Object.assign(new Error("Sidecar rename failed"), { code: "EIO" });
+      await fs.rename(source, destination);
+    },
+  };
+});
+
+let failedProofRenamePath: string | undefined;
 const execFileAsync = promisify(execFile);
 const roots: string[] = [];
 const originalStateRoot = process.env.AGENTWHEEL_MUTATION_STATE_ROOT;
@@ -52,12 +67,236 @@ const localSyncwheelSource = [
   && existsSync(join(candidate!, "scripts", "syncwheel_revision_provider.py")));
 
 afterEach(async () => {
+  failedProofRenamePath = undefined;
+  vi.restoreAllMocks();
   if (originalStateRoot === undefined) delete process.env.AGENTWHEEL_MUTATION_STATE_ROOT;
   else process.env.AGENTWHEEL_MUTATION_STATE_ROOT = originalStateRoot;
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
 
 describe.sequential("mutation policy and revision provider v1", () => {
+  // Run the same assertions against main and the candidate.
+  it.each([
+    ["unchanged HEAD", undefined],
+    ["undeclared path", "outside.txt"],
+    ["declared path without delta", "policy-input.txt"],
+    ["delta path", "notes.txt"],
+  ] as const)("preserves ordinary completion after preflight (%s)", async (_scenario, concurrentPath) => {
+    const { repo, globalRoot } = await pathScopedRepo();
+    const policyInput = "policy-input.txt";
+    await commitExternal(repo, policyInput, "original\n");
+    const mutation = (await GovernedMutation.begin({
+      workspaceRoot: repo, globalRoot, commandName: "agentwheel install", reason: "Update notes",
+      anticipatedPaths: [join(repo, "notes.txt"), join(repo, policyInput)],
+    }))!;
+    await writeFile(join(repo, "notes.txt"), "mutation\n");
+
+    let preflightHead: string | undefined;
+    const invoke = providers.invokeRevisionProvider;
+    vi.spyOn(providers, "invokeRevisionProvider").mockImplementation(async (provider, request, options) => {
+      const response = await invoke(provider, request, options);
+      if (request.action === "preflight") {
+        expect(response.status).toBe("prepared");
+        expect(request.paths.map(({ path }) => path)).toEqual(["notes.txt"]);
+        if (concurrentPath) await commitExternal(repo, concurrentPath, "external\n");
+        preflightHead = (await git(repo, ["rev-parse", "HEAD"])).trim();
+      }
+      return response;
+    });
+
+    const completion = mutation.complete();
+    if (concurrentPath === "notes.txt") {
+      await expect(completion).rejects.toThrow(/commit-pending.*overlaps protected paths/);
+      expect((await readMutationReceipt(mutation.operationId)).status).toBe("commit-pending");
+      expect(preflightHead).toBeDefined();
+      expect((await git(repo, ["rev-parse", "HEAD"])).trim()).toBe(preflightHead);
+      expect(await readFile(join(repo, "notes.txt"), "utf8")).toBe("external\n");
+    } else {
+      const receipt = await completion;
+      expect(receipt.status).toBe("succeeded");
+      expect(receipt.paths.map(({ path }) => path)).toEqual(["notes.txt"]);
+      expect(receipt).not.toHaveProperty("declarationJournalSha256");
+      expect(preflightHead).toBeDefined();
+      expect((await git(repo, ["rev-parse", "HEAD^"])).trim()).toBe(preflightHead);
+      expect((await git(repo, ["show", "--name-only", "--format=", "HEAD"])).trim()).toBe("notes.txt");
+      expect(await readFile(join(repo, "notes.txt"), "utf8")).toBe("mutation\n");
+      if (concurrentPath) expect(await readFile(join(repo, concurrentPath), "utf8")).toBe("external\n");
+    }
+    expect(await git(repo, ["status", "--porcelain"])).toBe("");
+  });
+
+  it.for(["directory at proof path", "read-only declarations", "failed proof rename"] as const)(
+    "commits an ordinary profile lock update when the sidecar cannot be written (%s)", async (scenario, { skip }) => {
+      if (scenario === "read-only declarations" && (process.platform === "win32" || process.getuid?.() === 0)) skip();
+
+      const { repo, globalRoot, stateRoot } = await pathScopedRepo();
+      const lockPath = "profiles/example/.agentwheel/locks/profile.graph-lock.json";
+      const before = JSON.stringify(emptyGraphLock("original"));
+      const after = JSON.stringify(emptyGraphLock("updated"));
+      await commitExternal(repo, lockPath, before);
+      const originalHead = (await git(repo, ["rev-parse", "HEAD"])).trim();
+      const mutation = (await GovernedMutation.begin({
+        workspaceRoot: repo, globalRoot, commandName: "agentwheel install", reason: "Update profile lock",
+        anticipatedPaths: [join(repo, lockPath)],
+      }))!;
+      const declarationDir = join(stateRoot, "declarations");
+      const proofPath = join(declarationDir, `${mutation.operationId}.proof.json`);
+      await writeFile(join(repo, lockPath), after);
+      if (scenario === "directory at proof path") await mkdir(proofPath);
+      if (scenario === "read-only declarations") await chmod(declarationDir, 0o500);
+      if (scenario === "failed proof rename") failedProofRenamePath = proofPath;
+
+      try {
+        const receipt = await mutation.complete();
+        const head = (await git(repo, ["rev-parse", "HEAD"])).trim();
+        expect(receipt.status).toBe("succeeded");
+        expect(receipt.error).toBeUndefined();
+        expect(receipt.paths).toEqual([{ path: lockPath, beforeSha256: sha256(Buffer.from(before)), afterSha256: sha256(Buffer.from(after)) }]);
+        expect(await readMutationReceipt(mutation.operationId)).toEqual(receipt);
+        expect((await git(repo, ["rev-parse", "HEAD^"])).trim()).toBe(originalHead);
+        expect((await git(repo, ["diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"])).trim()).toBe(lockPath);
+        expect(await git(repo, ["show", `HEAD:${lockPath}`])).toBe(after);
+        expect(await git(repo, ["status", "--porcelain"])).toBe("");
+        expect((await readdir(declarationDir)).sort()).toEqual([
+          `${mutation.operationId}.jsonl`,
+          ...(scenario === "directory at proof path" ? [`${mutation.operationId}.proof.json`] : []),
+        ]);
+        for (const action of ["finalize", "recover"] as const) {
+          expect(await resumeMutation(mutation.operationId, action)).toEqual(receipt);
+        }
+        expect((await git(repo, ["rev-parse", "HEAD"])).trim()).toBe(head);
+      } finally {
+        if (scenario === "read-only declarations") await chmod(declarationDir, 0o700);
+      }
+    },
+  );
+
+  // Keep this matrix runnable against the previous ordinary retry implementation.
+  const ordinaryRetryScenarios = [
+    "unchanged HEAD", "changed declaration without delta", "truncated journal", "missing journal", "changed delta path",
+  ] as const;
+  const ordinaryRetryActions = ["finalize", "recover"] as const;
+
+  it.each(ordinaryRetryActions.flatMap((action) => ordinaryRetryScenarios.map((scenario) => ({ action, scenario }))))(
+    "preserves ordinary retry behavior ($action, $scenario)", async ({ action, scenario }) => {
+      const { repo, globalRoot, stateRoot } = await pathScopedRepo();
+      const policyInput = "policy-input.txt";
+      await commitExternal(repo, policyInput, "original\n");
+      const mutation = await GovernedMutation.begin({
+        workspaceRoot: repo, globalRoot, commandName: "agentwheel install", reason: "Update notes",
+        anticipatedPaths: [join(repo, "notes.txt"), join(repo, policyInput)],
+      });
+      await writeFile(join(repo, "notes.txt"), "mutation\n");
+      const hook = join(repo, ".git", "hooks", "pre-commit");
+      await writeFile(hook, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+      await expect(mutation!.complete()).rejects.toThrow(/commit-pending.*pre-commit/i);
+      await rm(hook);
+
+      const pending = await readMutationReceipt(mutation!.operationId);
+      expect(pending.paths.map((entry) => entry.path)).toEqual(["notes.txt"]);
+      const journalPath = join(stateRoot, "declarations", `${pending.operationId}.jsonl`);
+      if (scenario === "truncated journal") await writeFile(journalPath, '{"path":');
+      if (scenario === "missing journal") await rm(journalPath);
+      if (scenario === "changed declaration without delta") await commitExternal(repo, policyInput, "external\n");
+      if (scenario === "changed delta path") await commitExternal(repo, "notes.txt", "external\n");
+
+      const head = (await git(repo, ["rev-parse", "HEAD"])).trim();
+      const retry = resumeMutation(pending.operationId, action);
+      if (scenario === "changed delta path") {
+        await expect(retry).rejects.toThrow(/overlaps protected path/);
+        expect((await readMutationReceipt(pending.operationId)).status).toBe("commit-pending");
+        expect((await git(repo, ["rev-parse", "HEAD"])).trim()).toBe(head);
+        expect(await readFile(join(repo, "notes.txt"), "utf8")).toBe("external\n");
+        return;
+      }
+
+      const receipt = await retry;
+      expect(receipt.status).toBe("succeeded");
+      expect(receipt.paths).toEqual(pending.paths);
+      expect((await git(repo, ["rev-parse", "HEAD^"])).trim()).toBe(head);
+      expect((await git(repo, ["diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"])).trim()).toBe("notes.txt");
+      expect(await readFile(join(repo, "notes.txt"), "utf8")).toBe("mutation\n");
+      expect(await readFile(join(repo, policyInput), "utf8")).toBe(
+        scenario === "changed declaration without delta" ? "external\n" : "original\n",
+      );
+      expect(await git(repo, ["status", "--porcelain"])).toBe("");
+    },
+  );
+
+  it.skipIf(!process.env.AGENTWHEEL_V1_CLI).each(ordinaryRetryActions)(
+    "keeps ordinary profile lock receipts readable and retryable by the previous CLI (%s)", async (action) => {
+      const { repo, globalRoot } = await pathScopedRepo();
+      const profile = "profiles/example";
+      const lockPath = `${profile}/.agentwheel/locks/profile.graph-lock.json`;
+      await commitExternal(repo, `${profile}/.agentwheel/config.json`,
+        await readFile(workspaceConfigPath(repo), "utf8"));
+      await commitExternal(repo, lockPath, JSON.stringify(emptyGraphLock("original")));
+      const begin = () => GovernedMutation.begin({
+        workspaceRoot: join(repo, profile), globalRoot, commandName: "agentwheel install",
+        reason: "Update profile lock", anticipatedPaths: [join(repo, lockPath)],
+      });
+      const previousCli = async (...args: string[]) => {
+        const { stdout } = await execFileAsync(process.execPath, [
+          process.env.AGENTWHEEL_V1_CLI!, "--no-update-check", "mutation", ...args, "--json",
+        ], { cwd: repo, env: { ...process.env, HOME: globalRoot } });
+        return JSON.parse(stdout);
+      };
+
+      const completed = (await begin())!;
+      await writeFile(join(repo, lockPath), JSON.stringify(emptyGraphLock("completed")));
+      const succeeded = await completed.complete();
+      const interrupted = (await begin())!;
+      const pendingBytes = JSON.stringify(emptyGraphLock("pending"));
+      await writeFile(join(repo, lockPath), pendingBytes);
+      const hook = join(repo, ".git", "hooks", "pre-commit");
+      await writeFile(hook, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+      await expect(interrupted.complete()).rejects.toThrow(/commit-pending.*pre-commit/i);
+      await rm(hook);
+      const pending = await readMutationReceipt(interrupted.operationId);
+
+      expect(await previousCli("list")).toEqual(expect.arrayContaining([succeeded, pending]));
+      expect(await previousCli("show", succeeded.operationId)).toEqual(succeeded);
+      expect(await previousCli("show", pending.operationId)).toEqual(pending);
+      expect(await previousCli(action, succeeded.operationId)).toEqual(succeeded);
+      expect(await previousCli(action, pending.operationId)).toMatchObject({ status: "succeeded", paths: pending.paths });
+      expect(await git(repo, ["show", `HEAD:${lockPath}`])).toBe(pendingBytes);
+      expect(await git(repo, ["status", "--porcelain"])).toBe("");
+    },
+    60_000,
+  );
+
+  it("binds the declaration proof to the snapshot used to collect receipt deltas", async () => {
+    const { repo, globalRoot, stateRoot } = await pathScopedRepo();
+    const lockPath = "profiles/example/.agentwheel/locks/profile.graph-lock.json";
+    await commitExternal(repo, lockPath, JSON.stringify(emptyGraphLock("original")));
+    const mutation = await GovernedMutation.begin({
+      workspaceRoot: repo, globalRoot, commandName: "agentwheel install", reason: "Update profile lock",
+      anticipatedPaths: [join(repo, lockPath)],
+    });
+    await writeFile(join(repo, lockPath), JSON.stringify(emptyGraphLock("example")));
+    await commitExternal(repo, "other.txt", "external\n");
+
+    const journalPath = join(stateRoot, "declarations", `${mutation!.operationId}.jsonl`);
+    const originalJournal = await readFile(journalPath);
+    const readSnapshot = declarations.readMutationDeclarationJournal;
+    vi.spyOn(declarations, "readMutationDeclarationJournal").mockImplementationOnce((operationId) => {
+      const snapshot = readSnapshot(operationId);
+      appendFileSync(journalPath, '{"path":"other.txt"}\n');
+      return snapshot;
+    });
+
+    const receipt = await mutation!.complete();
+    expect(receipt.status).toBe("succeeded");
+    expect(receipt.paths.map((entry) => entry.path)).toEqual([lockPath]);
+    expect(receipt).not.toHaveProperty("declarationJournalSha256");
+    const originalDigest = sha256(originalJournal);
+    expect(await matchesMutationDeclarationProof(receipt, originalDigest)).toBe(true);
+    expect(await matchesMutationDeclarationProof(receipt, sha256(await readFile(journalPath)))).toBe(false);
+    expect(await matchesMutationDeclarationProof({ ...receipt, expectedHead: "0".repeat(40) }, originalDigest)).toBe(false);
+    const changedPaths = receipt.paths.map((entry) => ({ ...entry, afterSha256: "0".repeat(64) }));
+    expect(await matchesMutationDeclarationProof({ ...receipt, paths: changedPaths }, originalDigest)).toBe(false);
+  });
+
   it("defaults legacy provider configurations to an exact HEAD lease", async () => {
     expect(revisionProviderConfigSchema.parse({ kind: "git", protocolVersion: 1 }).headLease).toBeUndefined();
     const { repo, globalRoot } = await governedRepo();
@@ -111,6 +350,67 @@ describe.sequential("mutation policy and revision provider v1", () => {
     await expect(assertHeadLease(repo, expected, (await git(repo, ["rev-parse", "HEAD"])).trim(), ["notes.txt"], scopedProvider))
       .rejects.toThrow(/overlaps protected/);
   });
+
+  it.each(["policy", "provider", "source", "select", "trust", "runtimes", "addition", "removal", "order",
+    "invalid-old-ref", "invalid-new-ref", "tracking", "implicit-mode", "non-git", "owned-config", "policy-revert", "mode", "symlink", "rename", "dirty-config"])(
+    "rejects requestedRef pin exceptions with %s", async (kind) => {
+      const { repo } = await pathScopedRepo();
+      const config = JSON.parse(await readFile(workspaceConfigPath(repo), "utf8"));
+      config.packages = ["tools-a", "tools-b"].map((name) => ({
+        name, source: `github:example/${name}`, driver: "git", mode: "pinned", requestedRef: "1".repeat(40),
+      }));
+      if (kind === "invalid-old-ref") config.packages[0].requestedRef = "main";
+      if (kind === "tracking") config.packages[0].mode = "tracking";
+      if (kind === "implicit-mode") delete config.packages[0].mode;
+      if (kind === "non-git") config.packages[0].driver = "local";
+      await commitExternal(repo, ".agentwheel/config.json", JSON.stringify(config));
+      const expected = (await git(repo, ["rev-parse", "HEAD"])).trim();
+      const pinned = structuredClone(config);
+      pinned.packages[0].requestedRef = "2".repeat(40);
+      if (kind === "policy" || kind === "policy-revert") pinned.mutationPolicy.reason = "optional";
+      if (kind === "provider") pinned.mutationPolicy.revisioning.provider.id = "another-provider";
+      if (kind === "source") pinned.packages[0].source = "github:example/another-source";
+      if (kind === "select") pinned.packages[0].select = ["skills/another-skill"];
+      if (kind === "trust") pinned.trust = { changed: true };
+      if (kind === "runtimes") pinned.packages[0].runtimes = ["codex"];
+      if (kind === "addition") pinned.packages.push({ ...pinned.packages[0], name: "tools-c" });
+      if (kind === "removal") pinned.packages.pop();
+      if (kind === "order") pinned.packages.reverse();
+      if (kind === "invalid-new-ref") pinned.packages[0].requestedRef = "main";
+      await commitExternal(repo, ".agentwheel/config.json", JSON.stringify(pinned));
+      const pinCommit = (await git(repo, ["rev-parse", "HEAD"])).trim();
+      if (kind === "policy-revert") {
+        pinned.mutationPolicy.reason = config.mutationPolicy.reason;
+        await commitExternal(repo, ".agentwheel/config.json", JSON.stringify(pinned));
+      }
+      if (kind === "mode") {
+        await chmod(workspaceConfigPath(repo), 0o755);
+        await git(repo, ["add", ".agentwheel/config.json"]);
+        await git(repo, ["commit", "-m", "Change config mode"]);
+      }
+      if (kind === "symlink") {
+        await rm(workspaceConfigPath(repo));
+        await symlink("../notes.txt", workspaceConfigPath(repo));
+        await git(repo, ["add", ".agentwheel/config.json"]);
+        await git(repo, ["commit", "-m", "Substitute config identity"]);
+      }
+      if (kind === "rename") {
+        await git(repo, ["mv", ".agentwheel/config.json", ".agentwheel/renamed.json"]);
+        await git(repo, ["commit", "-m", "Move config"]);
+        await git(repo, ["mv", ".agentwheel/renamed.json", ".agentwheel/config.json"]);
+        await git(repo, ["commit", "-m", "Restore config location"]);
+      }
+      if (kind === "dirty-config") await writeFile(workspaceConfigPath(repo), JSON.stringify(config));
+      const lockPath = "profiles/example/.agentwheel/locks/profile.graph-lock.json";
+      const graphLock = JSON.stringify(emptyGraphLock("example"));
+      await mkdir(join(repo, lockPath, ".."), { recursive: true });
+      await writeFile(join(repo, lockPath), graphLock);
+      const declarations = [lockPath, ...(kind === "owned-config" ? [".agentwheel/config.json"] : [])];
+      await expect(assertHeadLease(repo, expected, (await git(repo, ["rev-parse", "HEAD"])).trim(), declarations, scopedProvider,
+        { declarations, pendingPaths: [{ path: lockPath, beforeSha256: null, afterSha256: sha256(Buffer.from(graphLock)) }],
+          journalVerified: true, confirmation: { commitSha: pinCommit, matched: false } }))
+        .rejects.toThrow();
+    });
 
   it.each(["wrong-hash", "local-drift", "config", "manifest", "revert", "merge", "missing-proof", "undeclared", "before-hash", "legacy", "empty-declarations"])("refuses recovery projection with %s", async (kind) => {
     const { repo } = await (kind === "legacy" ? governedRepo() : pathScopedRepo());
@@ -887,6 +1187,183 @@ describe.sequential("mutation policy and revision provider v1", () => {
     expect(handlerRuns).toBe(1);
     expect((await git(repo, ["rev-parse", "HEAD"])).trim()).not.toBe(before.trim());
   });
+
+  const concurrentPinCases = [
+    "no confirmation", "confirmed", "wrong SHA", "abbreviated SHA", "no journal", "truncated journal",
+    "changed journal bytes", "unwritten proof", "directory at proof path", "declared config",
+    "another config field", "another file", "formatting only", "incompatible merge parent",
+    "another pin commit", "no config change", "ordinary mutation", "root lock", "changed unchanged-lock",
+    "provider failure after confirmation", "confirmed with a resolved runtime journal",
+  ] as const;
+  const retryActions = ["finalize", "recover"] as const;
+
+  it.each(retryActions.flatMap((action) => concurrentPinCases.map((kind) => ({ action, kind }))))(
+    "requires a valid concurrent pin confirmation ($action, $kind)", async ({ action, kind }) => {
+      const { repo, globalRoot, stateRoot } = await pathScopedRepo();
+      const configPath = workspaceConfigPath(repo);
+      const config = JSON.parse(await readFile(configPath, "utf8"));
+      // The lock uses the pinned package. The operator owns the judgment about the pin.
+      const source = "github:example/tools";
+      config.packages = [{ name: "tools", source, driver: "git", mode: "pinned", requestedRef: "1".repeat(40) }];
+      await commitExternal(repo, ".agentwheel/config.json", JSON.stringify(config));
+
+      const profile = "profiles/example";
+      const inProfile = kind !== "root lock" && kind !== "ordinary mutation";
+      const path = inProfile ? `${profile}/.agentwheel/locks/profile.graph-lock.json`
+        : kind === "root lock" ? ".agentwheel/locks/root.graph-lock.json" : "notes.txt";
+      if (inProfile) {
+        await commitExternal(repo, `${profile}/.agentwheel/config.json`,
+          JSON.stringify({ schemaVersion: 4, mutationPolicy: config.mutationPolicy }));
+      }
+      const lock = emptyGraphLock("example");
+      lock.canonical.nodes.push({
+        id: "tools", name: "tools", version: "1.0.0", source, normalizedSource: source, driver: "git",
+        mode: "pinned", sourceHash: "a".repeat(64), requiredBy: [], selected: ["skills/example"],
+      });
+      const before = JSON.stringify(emptyGraphLock("original"));
+      const after = JSON.stringify(lock);
+      const anticipatedPaths = [join(repo, path)];
+      const declaresConfig = kind === "declared config" || kind === "truncated journal";
+      if (declaresConfig) anticipatedPaths.push(configPath);
+      const unchanged = `${profile}/.agentwheel/locks/unchanged.graph-lock.json`;
+      if (kind === "changed unchanged-lock") {
+        await commitExternal(repo, unchanged, before);
+        anticipatedPaths.push(join(repo, unchanged));
+      }
+      await commitExternal(repo, path, before);
+      const originalHead = (await git(repo, ["rev-parse", "HEAD"])).trim();
+
+      const mutation = await GovernedMutation.begin({
+        workspaceRoot: inProfile ? join(repo, profile) : repo,
+        globalRoot,
+        commandName: kind === "ordinary mutation" ? "agentwheel add" : "agentwheel install",
+        reason: "Revise graph lock",
+        anticipatedPaths,
+      });
+      if (kind === "confirmed with a resolved runtime journal") {
+        await mutation!.transitionRuntimeJournal({
+          path: join(globalRoot, "runtime-journal.json"),
+          transport: "local",
+          transportDescription: "local",
+          journalDigest: "a".repeat(64),
+        }, "resolved");
+      }
+      await writeFile(join(repo, path), after);
+      const proofPath = join(stateRoot, "declarations", `${mutation!.operationId}.proof.json`);
+      if (kind === "unwritten proof") failedProofRenamePath = proofPath;
+      if (kind === "directory at proof path") await mkdir(proofPath);
+      const hook = join(repo, ".git", "hooks", "pre-commit");
+      await writeFile(hook, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+      await expect(mutation!.complete()).rejects.toThrow(/commit-pending.*pre-commit/i);
+      const pending = await readMutationReceipt(mutation!.operationId);
+      expect(pending.status).toBe("commit-pending");
+      expect(pending.paths).toEqual([{ path, beforeSha256: sha256(Buffer.from(before)), afterSha256: sha256(Buffer.from(after)) }]);
+      await rm(hook);
+
+      if (kind === "unwritten proof") expect(await pathExists(proofPath)).toBe(false);
+      const journalPath = join(stateRoot, "declarations", `${pending.operationId}.jsonl`);
+      if (kind === "no journal") await rm(journalPath);
+      if (kind === "truncated journal") {
+        await writeFile(journalPath, `${JSON.stringify({ path })}\n`);
+      }
+      if (kind === "changed journal bytes") {
+        // A duplicate record keeps the same declared path set but changes the original journal.
+        appendFileSync(journalPath, `${JSON.stringify({ path })}\n`);
+      }
+
+      const pinned = structuredClone(config);
+      pinned.packages[0].requestedRef = "2".repeat(40);
+      if (kind === "another config field") pinned.bootstrapSkills = !config.bootstrapSkills;
+      if (kind === "incompatible merge parent") {
+        await git(repo, ["switch", "-c", "side"]);
+        const changedPolicy = structuredClone(config);
+        changedPolicy.mutationPolicy.reason = "optional";
+        await commitExternal(repo, ".agentwheel/config.json", JSON.stringify(changedPolicy));
+        await git(repo, ["switch", "main"]);
+        await git(repo, ["merge", "--no-commit", "--no-ff", "-s", "ours", "side"]);
+      }
+      const pinnedBytes = kind === "formatting only" ? JSON.stringify(config, null, 2) : JSON.stringify(pinned);
+      if (kind === "another file") {
+        await writeFile(join(repo, "other.txt"), "also changed\n");
+        await git(repo, ["add", "other.txt"]);
+      }
+      if (kind !== "no config change") await commitExternal(repo, ".agentwheel/config.json", pinnedBytes);
+      const pinCommit = (await git(repo, ["rev-parse", "HEAD"])).trim();
+      if (kind === "another pin commit") {
+        pinned.packages[0].requestedRef = "3".repeat(40);
+        await commitExternal(repo, ".agentwheel/config.json", JSON.stringify(pinned));
+      }
+      if (kind === "changed unchanged-lock") await commitExternal(repo, unchanged, JSON.stringify(emptyGraphLock("changed")));
+      const head = (await git(repo, ["rev-parse", "HEAD"])).trim();
+      const configBeforeRetry = await readFile(configPath, "utf8");
+      const fetchRepository = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected network request"));
+      const retry = (sha?: string) => resumeMutation(pending.operationId, action, { acceptConcurrentPin: sha });
+
+      const hint = `--accept-concurrent-pin ${pinCommit}`;
+      const errors = {
+        "no confirmation": new RegExp(`overlaps protected paths in intervening commit ${pinCommit}`),
+        "wrong SHA": new RegExp(hint),
+        "abbreviated SHA": /full 40-character/,
+        "no journal": /complete declaration journal/,
+        "truncated journal": /complete declaration journal/,
+        "changed journal bytes": /complete declaration journal/,
+        "unwritten proof": /persisted declaration proof/,
+        "directory at proof path": /persisted declaration proof/,
+        "declared config": /config\.json.*declared it/,
+        "another config field": /overlaps protected path/,
+        "another file": /overlaps protected path/,
+        "formatting only": /overlaps protected path/,
+        "incompatible merge parent": new RegExp(`overlaps protected path.*${pinCommit}`),
+        "another pin commit": new RegExp(`overlaps protected path.*${head}`),
+        "no config change": /did not match a concurrent pin/,
+        "ordinary mutation": /requires a pending profile graph-lock mutation/,
+        "root lock": /requires a pending profile graph-lock mutation/,
+        "changed unchanged-lock": /overlaps protected path/,
+      };
+      if (kind !== "confirmed" && kind !== "provider failure after confirmation"
+        && kind !== "confirmed with a resolved runtime journal") {
+        const supplied = kind === "no confirmation" ? undefined : kind === "wrong SHA" ? originalHead
+          : kind === "abbreviated SHA" ? pinCommit.slice(0, 7) : pinCommit;
+        await expect(retry(supplied)).rejects.toThrow(errors[kind]);
+        const rejected = await readMutationReceipt(pending.operationId);
+        expect(rejected.status).toBe("commit-pending");
+        expect(rejected.concurrentPinAcceptances).toBeUndefined();
+        expect((await git(repo, ["rev-parse", "HEAD"])).trim()).toBe(head);
+        expect(await readFile(configPath, "utf8")).toBe(configBeforeRetry);
+        expect(await readFile(join(repo, path), "utf8")).toBe(after);
+        expect(fetchRepository).not.toHaveBeenCalled();
+        return;
+      }
+
+      let previousAcceptance;
+      if (kind === "provider failure after confirmation") {
+        await writeFile(hook, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+        await expect(retry(pinCommit)).rejects.toThrow(/pre-commit/i);
+        previousAcceptance = (await readMutationReceipt(pending.operationId)).concurrentPinAcceptances;
+        expect(previousAcceptance).toHaveLength(1);
+        await rm(hook);
+        await expect(retry()).rejects.toThrow(errors["no confirmation"]);
+      }
+      const recovered = await retry(pinCommit);
+      expect(recovered.status).toBe("succeeded");
+      expect(recovered.expectedHead).toBe(pending.expectedHead);
+      expect(recovered.provider).toEqual(pending.provider);
+      expect(recovered.paths).toEqual(pending.paths);
+      expect(recovered.concurrentPinAcceptances).toEqual([{
+        commitSha: pinCommit, path: ".agentwheel/config.json", acceptedAt: expect.any(String),
+      }]);
+      expect(new Date(recovered.concurrentPinAcceptances![0]!.acceptedAt).toISOString())
+        .toBe(recovered.concurrentPinAcceptances![0]!.acceptedAt);
+      expect((await readMutationReceipt(pending.operationId)).concurrentPinAcceptances).toEqual(recovered.concurrentPinAcceptances);
+      if (previousAcceptance) expect(recovered.concurrentPinAcceptances).toEqual(previousAcceptance);
+      expect((await git(repo, ["rev-parse", "HEAD^"])).trim()).toBe(pinCommit);
+      expect((await git(repo, ["diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"])).trim()).toBe(path);
+      expect(await readFile(configPath, "utf8")).toBe(configBeforeRetry);
+      expect(await readFile(join(repo, path), "utf8")).toBe(after);
+      expect(await git(repo, ["status", "--porcelain"])).toBe("");
+      expect(fetchRepository).not.toHaveBeenCalled();
+    },
+  );
 
   it("preserves structured terminal provider rejection fields in a commit-pending receipt", async () => {
     const { repo, globalRoot } = await governedRepo();

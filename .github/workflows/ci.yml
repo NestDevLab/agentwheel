@@ -74,7 +74,19 @@ jobs:
           test -f syncwheel/scripts/syncwheel.py
           test -f syncwheel/scripts/syncwheel_revision_provider.py
 
+      - name: Build the v1 receipt compatibility baseline
+        env:
+          BASELINE_DIR: ${{ runner.temp }}/agentwheel-v1
+        run: |
+          # Agentwheel 0.26.0, before concurrent pin confirmation was introduced.
+          baseline=29712e68b611c5f97fa6177125a021af77fa7af4
+          git fetch --depth=1 origin "$baseline"
+          git worktree add --detach "$BASELINE_DIR" "$baseline"
+          pnpm --dir "$BASELINE_DIR" install --frozen-lockfile
+          pnpm --dir "$BASELINE_DIR" build
+
       - name: Test
         env:
           SYNCWHEEL_SOURCE_ROOT: ${{ github.workspace }}/syncwheel
+          AGENTWHEEL_V1_CLI: ${{ runner.temp }}/agentwheel-v1/dist/index.js
         run: pnpm test

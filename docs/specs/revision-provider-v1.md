@@ -53,6 +53,40 @@ removed/added paths; change-and-revert history remains an overlap even when the 
 Exact product paths and before/after hashes are still verified. Branch and index compare-and-swap,
 hooks, reason/trailers, and apply-journal verification remain mandatory.
 
+A concurrent commit to the root `.agentwheel/config.json` blocks a pending profile graph-lock
+retry by default. The lease error shows the conflicting commit SHA. Inspect the commit
+and verify that the pin is safe for the pending locks, then confirm that exact commit with
+`agentwheel mutation finalize <operation-id> --accept-concurrent-pin <commit-sha>` or
+`agentwheel mutation recover <operation-id> --accept-concurrent-pin <commit-sha>`.
+Use the full 40-character lowercase Git commit SHA. Agentwheel leaves the dependency judgment
+to the operator and validates the confirmation from local Git history.
+
+The confirmed commit must touch only `.agentwheel/config.json` and change only `requestedRef`
+on existing Git packages in explicit pinned mode, between full 40-hex commit IDs. Package order,
+names, count and every other configuration field must remain semantically identical. The file
+must remain regular and non-executable with no symlink ancestors, and its working bytes must
+match HEAD. Each intervening commit is checked against every parent. A formatting-only change
+against any parent or another config-changing commit blocks the retry.
+
+The complete declaration journal must match the proof stored beside it in
+`declarations/<operation-id>.proof.json` when Agentwheel collected the deltas. The proof binds
+the journal digest to the operation, repository, original HEAD, and receipt deltas. The journal
+must declare only profile graph locks under
+`profiles/<profile>/.agentwheel/locks/` and include every receipt delta. Declaring the root config
+blocks confirmation even when it produced no delta.
+The lock snapshots must match the receipt hashes or, for unchanged locks, remain identical to
+the original Git bytes. Agentwheel writes the proof on a best-effort basis during ordinary completion.
+Ordinary receipts retain the v1 format and support ordinary retries even when the proof is unavailable.
+
+Agentwheel records the confirmed SHA, path, and timestamp in the durable receipt before
+requesting provider completion. Once a receipt records a confirmation, it requires an Agentwheel
+version that supports `--accept-concurrent-pin` to read or retry it.
+Inspect the record with `agentwheel mutation show`. If completion
+fails, a new retry that crosses the same pin needs the same flag again. The pin exception uses
+the full declarations for lease verification and keeps only actual deltas in provider requests.
+The retry preserves the receipt's expected HEAD and provider binding. A command provider must
+independently admit such advancement.
+
 A widened lease requires both the original receipt's provider policy and
 `mutationPolicy.revisioning.provider.headLease` in the repository-root
 `.agentwheel/config.json` committed at `expectedHead` to be `path-scoped`. Dirty config cannot

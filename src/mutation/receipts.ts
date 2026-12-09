@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, parse, resolve } from "node:path";
 import { z } from "zod";
 import { revisionProviderConfigSchema } from "../model/mutation.js";
-import { revisionPathSchema, revisionProviderResultSchema, mutationOperationIdSchema } from "./protocol.js";
+import { gitCommitShaSchema, revisionPathSchema, revisionProviderResultSchema, mutationOperationIdSchema } from "./protocol.js";
 import {
   describeMutationLockOwner,
   runtimeUuidForCurrentProcess,
@@ -79,6 +79,11 @@ const mutationReceiptBaseSchema = z.object({
   provider: revisionProviderConfigSchema.nullable(),
   preexistingPaths: z.array(preexistingPathSchema),
   paths: z.array(revisionPathSchema),
+  concurrentPinAcceptances: z.array(z.object({
+    commitSha: gitCommitShaSchema,
+    path: z.literal(".agentwheel/config.json"),
+    acceptedAt: z.string().datetime(),
+  }).strict()).optional(),
   runtimeJournals: z.array(runtimeJournalSchema).default([]),
   status: receiptStatusSchema,
   createdAt: z.string().datetime(),
@@ -121,6 +126,36 @@ export function mutationStateRoot(): string {
   return resolve(process.env.AGENTWHEEL_MUTATION_STATE_ROOT ?? join(homedir(), ".agentwheel", "mutations"));
 }
 
+type DeclarationProofReceipt = Pick<MutationReceipt, "operationId" | "repositoryRoot" | "expectedHead" | "paths">;
+
+export async function writeMutationDeclarationProof(receipt: DeclarationProofReceipt, journalSha256: string): Promise<void> {
+  await writeSecureJson(declarationProofPath(receipt.operationId), declarationProofDigest(receipt, journalSha256));
+}
+
+export async function matchesMutationDeclarationProof(receipt: DeclarationProofReceipt, journalSha256: string): Promise<boolean> {
+  try {
+    const stored = await readFile(declarationProofPath(receipt.operationId), "utf8");
+    return stored.trim() === JSON.stringify(declarationProofDigest(receipt, journalSha256));
+  } catch {
+    return false;
+  }
+}
+
+function declarationProofPath(operationId: string): string {
+  return join(mutationStateRoot(), "declarations", `${mutationOperationIdSchema.parse(operationId)}.proof.json`);
+}
+
+function declarationProofDigest(receipt: DeclarationProofReceipt, journalSha256: string): string {
+  // Receipt revisions and statuses can change as the same deltas are retried.
+  return createHash("sha256").update(canonicalJson({
+    operationId: receipt.operationId,
+    repositoryRoot: receipt.repositoryRoot,
+    expectedHead: receipt.expectedHead,
+    paths: receipt.paths,
+    journalSha256,
+  })).digest("hex");
+}
+
 export async function createMutationReceipt(
   receipt: Omit<MutationReceipt, "version" | "revision" | "receiptDigest" | "createdAt" | "updatedAt">,
 ): Promise<MutationReceipt> {
@@ -158,7 +193,7 @@ export async function createMutationReceipt(
 
 export async function updateMutationReceipt(
   receipt: MutationReceipt,
-  patch: Partial<Pick<MutationReceipt, "paths" | "runtimeJournals" | "status" | "providerResponse" | "error">>,
+  patch: Partial<Pick<MutationReceipt, "paths" | "concurrentPinAcceptances" | "runtimeJournals" | "status" | "providerResponse" | "error">>,
 ): Promise<MutationReceipt> {
   const path = receiptPath(receipt.operationId);
   const release = await acquireReceiptUpdateLock(path, receipt.operationId);
@@ -366,12 +401,17 @@ async function writeSecureJson(path: string, value: unknown): Promise<void> {
   const temp = `${path}.tmp-${process.pid}-${Date.now()}`;
   const handle = await open(temp, "w", 0o600);
   try {
-    await handle.writeFile(`${JSON.stringify(value, null, 2)}\n`, "utf8");
-    await handle.sync();
-  } finally {
-    await handle.close();
+    try {
+      await handle.writeFile(`${JSON.stringify(value, null, 2)}\n`, "utf8");
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    await rename(temp, path);
+  } catch (error) {
+    await rm(temp, { force: true }).catch(() => undefined);
+    throw error;
   }
-  await rename(temp, path);
   await chmod(path, 0o600);
   await fsyncDirectory(dirname(path));
 }

@@ -13,11 +13,12 @@ import {
   type RevisionProviderRequest,
   type RevisionProviderResponse,
 } from "./protocol.js";
-import { assertHeadLease, assertGitPreflight, currentHead, discoverGitRepository, snapshotRepository, verifyRevisionPaths, type RepositorySnapshot } from "./repository.js";
+import { assertHeadLease, assertGitPreflight, currentHead, discoverGitRepository, snapshotRepository, verifyRevisionPaths, type ProfileLockRetry, type RepositorySnapshot } from "./repository.js";
 import { runProcess } from "./process.js";
 
 export interface InvokeProviderOptions {
   workspaceRoot: string;
+  headLease?: ProfileLockRetry;
   /** Test seam used to prove immutable-snapshot execution after configured-path mutation. */
   afterCommandExecutablePinned?: (executable: string) => void | Promise<void>;
 }
@@ -46,7 +47,7 @@ export async function invokeRevisionProvider(
   }
   assertMaintenancePaths(request.repositoryRoot, request.paths);
   const raw = config.kind === "git"
-    ? await invokeGitProvider(config.id, request, config)
+    ? await invokeGitProvider(config.id, request, config, options.headLease)
     : await invokeCommandProvider(
         config.command,
         config.executableSha256,
@@ -62,7 +63,11 @@ export async function invokeRevisionProvider(
   const response = revisionProviderResponseSchema.parse(raw);
   assertProviderCorrelation(config.id, request, response);
   assertProviderStatus(response);
-  await assertProviderSemantics(request, response, config);
+  // Verify a prepared command retry's lease before its terminal action can write.
+  if (config.kind === "command" && response.status === "prepared" && options.headLease) {
+    await assertRequestHeadLease(request, await currentHead(request.repositoryRoot), config, options.headLease);
+  }
+  await assertProviderSemantics(request, response, config, options.headLease);
   return response;
 }
 
@@ -197,6 +202,7 @@ async function assertProviderSemantics(
   request: RevisionProviderRequest,
   response: RevisionProviderResponse,
   config: RevisionProviderConfigInput,
+  lease: ProfileLockRetry | undefined,
 ): Promise<void> {
   if (response.action !== "finalize" && response.action !== "recover") return;
   if (response.expectedHead !== request.expectedHead) {
@@ -237,6 +243,7 @@ async function assertProviderSemantics(
       request as Extract<RevisionProviderRequest, { action: "finalize" | "recover" }>,
       response.productCommitSha,
       config,
+      lease,
     );
     const terminalCommit = response.controlCommitSha ?? response.productCommitSha;
     if (response.resultingHead !== terminalCommit) {
@@ -269,7 +276,21 @@ async function assertProviderSemantics(
   }
 }
 
-async function invokeGitProvider(providerId: string, request: RevisionProviderRequest, config: RevisionProviderConfigInput): Promise<RevisionProviderResponse> {
+function assertRequestHeadLease(
+  request: RevisionProviderRequest,
+  head: string,
+  config: RevisionProviderConfigInput,
+  lease: ProfileLockRetry | undefined,
+  deltas = request.noCommit ? [] : request.paths,
+): Promise<void> {
+  const deltaPaths = deltas.map((entry) => entry.path);
+  const paths = lease && deltaPaths.length > 0 ? [...new Set([...lease.declarations, ...deltaPaths])] : deltaPaths;
+  return assertHeadLease(request.repositoryRoot, request.expectedHead, head, paths, config, lease);
+}
+
+async function invokeGitProvider(
+  providerId: string, request: RevisionProviderRequest, config: RevisionProviderConfigInput, lease: ProfileLockRetry | undefined,
+): Promise<RevisionProviderResponse> {
   await assertMaintenanceLease();
   const repository = await discoverGitRepository(request.repositoryRoot);
   if (!repository || repository.root !== resolve(request.repositoryRoot)) {
@@ -284,11 +305,10 @@ async function invokeGitProvider(providerId: string, request: RevisionProviderRe
       const planDigest = providerPlanDigest(request);
       const existing = await findOperationCommit(request.repositoryRoot, request.operationId, planDigest);
       if (existing) {
-        await verifyOperationCommit(asTerminalRequest(request, "recover"), existing, config);
+        await verifyOperationCommit(asTerminalRequest(request, "recover"), existing, config, lease);
         return revisionProviderResponseSchema.parse(baseResponse(providerId, request, "prepared"));
       }
-      await assertHeadLease(request.repositoryRoot, request.expectedHead, repository.head,
-        request.noCommit ? [] : request.paths.map((entry) => entry.path), config);
+      await assertRequestHeadLease(request, repository.head, config, lease);
     }
     await assertGitPreflight(repository);
     await assertGitProviderCompatible(request.repositoryRoot);
@@ -296,18 +316,19 @@ async function invokeGitProvider(providerId: string, request: RevisionProviderRe
     return revisionProviderResponseSchema.parse(baseResponse(providerId, request, request.action === "check" ? "ready" : "prepared"));
   }
   if (request.action === "release") return revisionProviderResponseSchema.parse(baseResponse(providerId, request, "released"));
-  return finalizeGit(providerId, request, config);
+  return finalizeGit(providerId, request, config, lease);
 }
 
 async function finalizeGit(
   providerId: string,
   request: Extract<RevisionProviderRequest, { action: "finalize" | "recover" }>,
   config: RevisionProviderConfigInput,
+  lease: ProfileLockRetry | undefined,
 ): Promise<RevisionProviderResponse> {
   const planDigest = providerPlanDigest(request);
   const existing = await findOperationCommit(request.repositoryRoot, request.operationId, planDigest);
   if (existing) {
-    await verifyOperationCommit(request, existing, config);
+    await verifyOperationCommit(request, existing, config, lease);
     const parent = (await runProcess("git", ["-C", request.repositoryRoot, "rev-parse", `${existing}^`])).stdout.toString("utf8").trim();
     await realignIndexAfterRecoveredCommit(request.repositoryRoot, parent, existing);
     return terminalResponse(providerId, request, "already-verified", existing, await currentHead(request.repositoryRoot));
@@ -316,8 +337,7 @@ async function finalizeGit(
   await assertMaintenanceLease();
   const repository = await discoverGitRepository(request.repositoryRoot);
   if (!repository) throw new Error(`No Git repository at ${request.repositoryRoot}.`);
-  await assertHeadLease(request.repositoryRoot, request.expectedHead, repository.head,
-    request.noCommit ? [] : request.paths.map((entry) => entry.path), config);
+  await assertRequestHeadLease(request, repository.head, config, lease);
   await assertGitPreflight(repository);
   await assertGitProviderCompatible(request.repositoryRoot);
   await assertGitIdentity(request.repositoryRoot);
@@ -370,7 +390,7 @@ async function finalizeGit(
     repository.head,
   ]);
   await replaceIndexCas(request.repositoryRoot, indexLease, commitSha);
-  await verifyOperationCommit(request, commitSha, config);
+  await verifyOperationCommit(request, commitSha, config, lease);
   return terminalResponse(providerId, request, "verified", commitSha, commitSha);
 }
 
@@ -454,11 +474,12 @@ async function verifyOperationCommit(
   request: Extract<RevisionProviderRequest, { action: "finalize" | "recover" }>,
   commitSha: string,
   config: RevisionProviderConfigInput,
+  lease: ProfileLockRetry | undefined,
 ): Promise<void> {
   const parents = (await runProcess("git", ["-C", request.repositoryRoot, "rev-list", "--parents", "-n", "1", commitSha])).stdout.toString("utf8").trim().split(/\s+/u);
   if (parents.length !== 2) throw new Error(`Operation commit ${commitSha} must have exactly one parent.`);
   const parent = (await runProcess("git", ["-C", request.repositoryRoot, "rev-parse", `${commitSha}^`])).stdout.toString("utf8").trim();
-  await assertHeadLease(request.repositoryRoot, request.expectedHead, parent, request.paths.map((entry) => entry.path), config);
+  await assertRequestHeadLease(request, parent, config, lease, request.paths);
   const committedPaths = splitNull((await runProcess("git", [
     "-C",
     request.repositoryRoot,

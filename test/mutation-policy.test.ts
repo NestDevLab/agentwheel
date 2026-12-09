@@ -1306,7 +1306,7 @@ describe.sequential("mutation policy and revision provider v1", () => {
         "abbreviated SHA": /full 40-character/,
         "no journal": /complete declaration journal/,
         "truncated journal": /complete declaration journal/,
-        "changed journal bytes": /persisted declaration proof/,
+        "changed journal bytes": /complete declaration journal/,
         "unwritten proof": /persisted declaration proof/,
         "directory at proof path": /persisted declaration proof/,
         "declared config": /config\.json.*declared it/,

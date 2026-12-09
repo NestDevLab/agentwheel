@@ -474,7 +474,10 @@ export async function resumeMutation(
         throw new Error("--accept-concurrent-pin requires a pending profile graph-lock mutation with a path-scoped HEAD lease.");
       }
       if (!await matchesMutationDeclarationProof(receipt, journal.sha256)) {
-        throw new Error("--accept-concurrent-pin requires a valid persisted declaration proof matching the journal and pending receipt.");
+        throw new Error(
+          "--accept-concurrent-pin requires a complete declaration journal matching the pending receipt."
+          + " The persisted declaration proof is missing or invalid.",
+        );
       }
     }
     let paths = receipt.paths;

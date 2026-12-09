@@ -284,10 +284,12 @@ function assertRequestHeadLease(
   config: RevisionProviderConfigInput,
   lease: ProviderHeadLease | undefined,
 ): Promise<void> {
+  const declarations = lease?.declarations ?? [];
   const paths = request.noCommit || request.paths.length === 0
     ? []
-    : [...new Set([...(lease?.declarations ?? []), ...request.paths.map((entry) => entry.path)])];
-  return assertHeadLease(request.repositoryRoot, request.expectedHead, head, paths, config, lease?.pendingPaths);
+    : [...new Set([...declarations, ...request.paths.map((entry) => entry.path)])];
+  const profileLockRetry = lease?.pendingPaths && { declarations, pendingPaths: lease.pendingPaths };
+  return assertHeadLease(request.repositoryRoot, request.expectedHead, head, paths, config, profileLockRetry);
 }
 
 async function invokeGitProvider(

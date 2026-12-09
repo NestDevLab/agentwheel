@@ -167,7 +167,8 @@ describe.sequential("mutation policy and revision provider v1", () => {
       await writeFile(join(repo, lockPath), graphLock);
       const declarations = [lockPath, ...(kind === "owned-config" ? [".agentwheel/config.json"] : [])];
       await expect(assertHeadLease(repo, expected, (await git(repo, ["rev-parse", "HEAD"])).trim(), declarations, scopedProvider,
-        [{ path: lockPath, beforeSha256: null, afterSha256: sha256(Buffer.from(graphLock)) }])).rejects.toThrow();
+        { declarations, pendingPaths: [{ path: lockPath, beforeSha256: null, afterSha256: sha256(Buffer.from(graphLock)) }] }))
+        .rejects.toThrow();
     });
 
   it.each(["wrong-hash", "local-drift", "config", "manifest", "revert", "merge", "missing-proof", "undeclared", "before-hash", "legacy", "empty-declarations"])("refuses recovery projection with %s", async (kind) => {
@@ -946,15 +947,26 @@ describe.sequential("mutation policy and revision provider v1", () => {
     expect((await git(repo, ["rev-parse", "HEAD"])).trim()).not.toBe(before.trim());
   });
 
+  const remoteOverlapCases: Record<string, [pinSource: string, graphSource: string] | undefined> = {
+    "HTTPS and SSH": ["github:example/tools-a", "git:ssh://git@github.com/example/tools-a.git"],
+    "scp-like and SSH": ["git:git@GITHUB.COM:example/tools-a.git", "git:ssh://git@github.com/example/tools-a.git"],
+    "with and without .git": ["git:https://code.example.test/example/tools-a.git", "git:https://CODE.EXAMPLE.TEST/example/tools-a"],
+    "unknown pin remote": ["git:../tools-a", "git:https://github.com/example/tools-b.git"],
+    "unknown graph remote": ["github:example/tools-a", "git:../tools-b"],
+  };
+
   it.each([
-    "disjoint pin", "disjoint pin recovery", "owned config", "formatting only", "incompatible merge parent",
+    "disjoint pin", "disjoint pin recovery", "owned config", "owned config without journal", "formatting only", "incompatible merge parent",
     "fresh root lock", "pending root lock", "dependent profile lock", "dependent unchanged lock", "declared unchanged lock",
-  ] as const)("checks intervening config changes for graph locks (%s)", async (kind) => {
-    const { repo, globalRoot } = await pathScopedRepo();
+    ...Object.keys(remoteOverlapCases),
+  ])("checks intervening config changes for graph locks (%s)", async (kind) => {
+    const { repo, globalRoot, stateRoot } = await pathScopedRepo();
+    const [pinSource, graphSource] = remoteOverlapCases[kind] ?? [];
     const configPath = workspaceConfigPath(repo);
     const config = JSON.parse(await readFile(configPath, "utf8"));
     config.packages = ["tools-a", "tools-b"].map((name) => ({
-      name, source: `github:example/${name}`, driver: "git", mode: "pinned", requestedRef: "1".repeat(40),
+      name, source: name === "tools-a" && pinSource ? pinSource : `github:example/${name}`,
+      driver: "git", mode: "pinned", requestedRef: "1".repeat(40),
     }));
     const configBytes = JSON.stringify(config);
     await commitExternal(repo, ".agentwheel/config.json", configBytes);
@@ -965,7 +977,8 @@ describe.sequential("mutation policy and revision provider v1", () => {
       JSON.stringify({ schemaVersion: 4, mutationPolicy: config.mutationPolicy }));
     const lock = emptyGraphLock("example");
     const name = rootLock || kind === "dependent profile lock" || kind === "dependent unchanged lock" ? "tools-a" : "tools-b";
-    const source = `git:https://github.com/example/${name}.git#${"1".repeat(40)}`;
+    const graphRemote = graphSource ?? `git:https://github.com/example/${name}.git`;
+    const source = `${graphRemote}#${"1".repeat(40)}`;
     lock.canonical.nodes.push({
       id: name, name: "resolved-package", version: "1.0.0", source, normalizedSource: source, driver: "git",
       mode: "pinned", sourceHash: "a".repeat(64), requiredBy: [], selected: ["skills/example"],
@@ -977,7 +990,7 @@ describe.sequential("mutation policy and revision provider v1", () => {
     const after = JSON.stringify(kind === "dependent unchanged lock" ? emptyGraphLock("updated") : lock);
     await commitExternal(repo, path, before);
     const anticipatedPaths = [join(repo, path)];
-    if (kind === "owned config") anticipatedPaths.push(configPath);
+    if (kind === "owned config" || kind === "owned config without journal") anticipatedPaths.push(configPath);
     if (declaresAnotherLock) anticipatedPaths.push(join(repo, unchangedPath));
 
     const mutation = await GovernedMutation.begin({
@@ -1028,6 +1041,10 @@ describe.sequential("mutation policy and revision provider v1", () => {
 
     const action = kind === "pending root lock" || kind === "dependent profile lock" || kind === "disjoint pin recovery"
       ? "recover" : "finalize";
+    if (kind === "owned config without journal") {
+      await expect(resumeMutation(pending.operationId, action)).rejects.toThrow(/overlaps protected/);
+      await rm(join(stateRoot, "declarations", `${pending.operationId}.jsonl`));
+    }
     if (kind !== "disjoint pin" && kind !== "disjoint pin recovery") {
       const expectedError = kind === "incompatible merge parent" ? new RegExp(`overlaps protected.*${pinHead}`) : /overlaps protected/;
       await expect(resumeMutation(pending.operationId, action)).rejects.toThrow(expectedError);

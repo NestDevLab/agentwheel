@@ -179,6 +179,7 @@ export class GovernedMutation {
   async complete(action: "finalize" | "recover" = "finalize"): Promise<MutationReceipt> {
     if (this.closed) return this.receipt;
     let paths: RevisionPath[];
+    let journalPaths: string[];
     try {
       const pendingRuntimeJournals = this.receipt.runtimeJournals.filter((entry) => entry.status !== "resolved");
       if (pendingRuntimeJournals.length > 0) {
@@ -189,7 +190,8 @@ export class GovernedMutation {
       this.receipt = await updateMutationReceipt(this.receipt, { status: "handler-succeeded" });
       const journal = readMutationDeclarationJournal(this.operationId);
       const journalCoversActivePaths = journal && declaredMutationPaths().every((path) => journal.paths.includes(path));
-      paths = await this.collectPaths(action === "recover" && this.runtimeRecovery, journal?.paths ?? []);
+      journalPaths = journal?.paths ?? [];
+      paths = await this.collectPaths(action === "recover" && this.runtimeRecovery, journalPaths);
       this.receipt = await updateMutationReceipt(this.receipt, {
         paths,
         status: "mutation-applied",
@@ -218,7 +220,7 @@ export class GovernedMutation {
         : providerRequest(this.receipt, action, paths);
       const providerOptions = {
         workspaceRoot: this.receipt.workspaceRoot,
-        headLease: { declarations: readMutationPathDeclarations(this.operationId) },
+        headLease: { declarations: journalPaths },
       };
       await invokeRevisionProvider(provider, revisionProviderRequestSchema.parse({ ...request, action: "preflight" }), providerOptions);
       if (this.runtimeRecovery) await verifyRecoveryProjection(this.receipt, request);
@@ -325,12 +327,12 @@ export class GovernedMutation {
 
   private async collectPaths(
     recover = false,
-    journalPaths = readMutationPathDeclarations(this.operationId),
+    journalPaths?: string[],
   ): Promise<RevisionPath[]> {
     if (!this.receipt.repositoryRoot || !this.receipt.expectedHead || !this.baseline) return [];
     const declarations = [...new Set([
       ...declaredMutationPaths(),
-      ...readMutationPathDeclarations(this.receipt.operationId),
+      ...(journalPaths ?? readMutationPathDeclarations(this.operationId)),
     ])].sort((a, b) => a.localeCompare(b));
     const head = await currentHead(this.receipt.repositoryRoot);
     const committed = recover && !this.receipt.noCommit
@@ -449,30 +451,30 @@ export async function resumeMutation(
   const expectedHead = receipt.expectedHead;
   const lock = await acquireMutationLock(await maintenanceLockRoot() ?? repositoryRoot, receipt.operationId);
   try {
-    const journal = readMutationDeclarationJournal(receipt.operationId);
-    const declarations = journal?.paths ?? [];
-    const journalVerified = journal?.sha256 !== undefined && journal.sha256 === receipt.declarationJournalSha256;
     const confirmation = acceptConcurrentPin === undefined ? undefined : { commitSha: acceptConcurrentPin, matched: false };
-    const headLease: ProfileLockRetry = { declarations, pendingPaths: receipt.paths, journalVerified, confirmation };
+    let headLease: ProfileLockRetry | undefined;
     if (confirmation) {
-      if (!journalVerified) {
+      const journal = readMutationDeclarationJournal(receipt.operationId);
+      if (!journal?.sha256 || journal.sha256 !== receipt.declarationJournalSha256) {
         throw new Error("--accept-concurrent-pin requires a complete declaration journal matching the pending receipt.");
       }
+      const declarations = journal.paths;
       if (declarations.includes(ROOT_CONFIG_PATH)) {
         throw new Error(`--accept-concurrent-pin cannot accept ${ROOT_CONFIG_PATH} because the pending mutation declared it.`);
       }
+      headLease = { declarations, pendingPaths: receipt.paths, journalVerified: true, confirmation };
       if (receipt.noCommit || provider.headLease !== "path-scoped" || !hasProfileLockRetryPaths(headLease)) {
         throw new Error("--accept-concurrent-pin requires a pending profile graph-lock mutation with a path-scoped HEAD lease.");
       }
     }
     let paths = receipt.paths;
+    const head = await currentHead(repositoryRoot);
     if (paths.length === 0) {
-      const head = await currentHead(repositoryRoot);
+      const declarations = readMutationPathDeclarations(receipt.operationId);
       await assertHeadLease(repositoryRoot, expectedHead, head, receipt.noCommit ? [] : declarations, provider);
       paths = await collectIntroducedPaths(repositoryRoot, expectedHead, snapshotFromReceipt(receipt), declarations);
       receipt = await updateMutationReceipt(receipt, { paths, status: "mutation-applied" });
     }
-    headLease.pendingPaths = paths;
     const request = action === "recover" && receipt.runtimeJournals.length > 0
       ? await recoveryProviderRequest(receipt, headLease) : providerRequest(receipt, action, paths);
     const providerOptions = { workspaceRoot: receipt.workspaceRoot, headLease };
@@ -718,7 +720,7 @@ async function recoveryProviderRequest(
   if (receipt.noCommit) return request;
   const head = await currentHead(request.repositoryRoot);
   const committed = await committedRecoveryPaths(request.repositoryRoot, request.expectedHead, head,
-    readMutationPathDeclarations(receipt.operationId), paths, receipt.provider, profileLockRetry);
+    profileLockRetry?.declarations ?? readMutationPathDeclarations(receipt.operationId), paths, receipt.provider, profileLockRetry);
   if (committed.length === 0) return request;
   const saved = new Set(committed.map((entry) => entry.path));
   return revisionProviderRequestSchema.parse({ ...request, expectedHead: head,
@@ -732,7 +734,8 @@ async function verifyCompletedRecoveryProjection(
   if (response.action !== "recover" && response.action !== "finalize") throw new Error("Recovery requires a terminal provider response.");
   const remaining = new Set(request.paths.map((entry) => entry.path));
   await verifyCompletedRecoveryPaths(request.repositoryRoot, receipt.expectedHead!,
-    readMutationPathDeclarations(receipt.operationId), receipt.paths.filter((entry) => !remaining.has(entry.path)),
+    profileLockRetry?.declarations ?? readMutationPathDeclarations(receipt.operationId),
+    receipt.paths.filter((entry) => !remaining.has(entry.path)),
     receipt.provider, response.productCommitSha, request.paths.map((entry) => entry.path), response.controlCommitSha, profileLockRetry);
 }
 

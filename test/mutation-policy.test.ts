@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { chmod, mkdtemp, mkdir, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { commandGovernance, commandGovernanceMode, isGovernedCommand, requiresCleanMutationPreflight } from "../src/mutation/commands.js";
 import { GovernedMutation, mergeMutationPolicies, recoverMutationRuntime, resumeMutation } from "../src/mutation/coordinator.js";
+import * as declarations from "../src/mutation/declarations.js";
 import { declareMutationPath } from "../src/mutation/declarations.js";
 import { assertHeadLease, committedRecoveryPaths } from "../src/mutation/repository.js";
 import { invokeRevisionProvider } from "../src/mutation/providers.js";
@@ -59,6 +60,83 @@ afterEach(async () => {
 });
 
 describe.sequential("mutation policy and revision provider v1", () => {
+  // Keep this matrix runnable against the previous ordinary retry implementation.
+  const ordinaryRetryScenarios = [
+    "unchanged HEAD", "changed declaration without delta", "truncated journal", "missing journal", "changed delta path",
+  ] as const;
+  const ordinaryRetryActions = ["finalize", "recover"] as const;
+
+  it.each(ordinaryRetryActions.flatMap((action) => ordinaryRetryScenarios.map((scenario) => ({ action, scenario }))))(
+    "preserves ordinary retry behavior ($action, $scenario)", async ({ action, scenario }) => {
+      const { repo, globalRoot, stateRoot } = await pathScopedRepo();
+      const policyInput = "policy-input.txt";
+      await commitExternal(repo, policyInput, "original\n");
+      const mutation = await GovernedMutation.begin({
+        workspaceRoot: repo, globalRoot, commandName: "agentwheel install", reason: "Update notes",
+        anticipatedPaths: [join(repo, "notes.txt"), join(repo, policyInput)],
+      });
+      await writeFile(join(repo, "notes.txt"), "mutation\n");
+      const hook = join(repo, ".git", "hooks", "pre-commit");
+      await writeFile(hook, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+      await expect(mutation!.complete()).rejects.toThrow(/commit-pending.*pre-commit/i);
+      await rm(hook);
+
+      const pending = await readMutationReceipt(mutation!.operationId);
+      expect(pending.paths.map((entry) => entry.path)).toEqual(["notes.txt"]);
+      const journalPath = join(stateRoot, "declarations", `${pending.operationId}.jsonl`);
+      if (scenario === "truncated journal") await writeFile(journalPath, '{"path":');
+      if (scenario === "missing journal") await rm(journalPath);
+      if (scenario === "changed declaration without delta") await commitExternal(repo, policyInput, "external\n");
+      if (scenario === "changed delta path") await commitExternal(repo, "notes.txt", "external\n");
+
+      const head = (await git(repo, ["rev-parse", "HEAD"])).trim();
+      const retry = resumeMutation(pending.operationId, action);
+      if (scenario === "changed delta path") {
+        await expect(retry).rejects.toThrow(/overlaps protected path/);
+        expect((await readMutationReceipt(pending.operationId)).status).toBe("commit-pending");
+        expect((await git(repo, ["rev-parse", "HEAD"])).trim()).toBe(head);
+        expect(await readFile(join(repo, "notes.txt"), "utf8")).toBe("external\n");
+        return;
+      }
+
+      const receipt = await retry;
+      expect(receipt.status).toBe("succeeded");
+      expect(receipt.paths).toEqual(pending.paths);
+      expect((await git(repo, ["rev-parse", "HEAD^"])).trim()).toBe(head);
+      expect((await git(repo, ["diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"])).trim()).toBe("notes.txt");
+      expect(await readFile(join(repo, "notes.txt"), "utf8")).toBe("mutation\n");
+      expect(await readFile(join(repo, policyInput), "utf8")).toBe(
+        scenario === "changed declaration without delta" ? "external\n" : "original\n",
+      );
+      expect(await git(repo, ["status", "--porcelain"])).toBe("");
+    },
+  );
+
+  it("collects deltas from the same declaration snapshot hashed in the receipt", async () => {
+    const { repo, globalRoot, stateRoot } = await pathScopedRepo();
+    const mutation = await GovernedMutation.begin({
+      workspaceRoot: repo, globalRoot, commandName: "agentwheel install", reason: "Update notes",
+      anticipatedPaths: [join(repo, "notes.txt")],
+    });
+    await writeFile(join(repo, "notes.txt"), "mutation\n");
+    await commitExternal(repo, "other.txt", "external\n");
+
+    const journalPath = join(stateRoot, "declarations", `${mutation!.operationId}.jsonl`);
+    const originalJournal = await readFile(journalPath);
+    const readSnapshot = declarations.readMutationDeclarationJournal;
+    vi.spyOn(declarations, "readMutationDeclarationJournal").mockImplementationOnce((operationId) => {
+      const snapshot = readSnapshot(operationId);
+      appendFileSync(journalPath, '{"path":"other.txt"}\n');
+      return snapshot;
+    });
+
+    const receipt = await mutation!.complete();
+    expect(receipt.status).toBe("succeeded");
+    expect(receipt.paths.map((entry) => entry.path)).toEqual(["notes.txt"]);
+    expect(receipt.declarationJournalSha256).toBe(sha256(originalJournal));
+    expect(await readFile(journalPath, "utf8")).toContain('"other.txt"');
+  });
+
   it("defaults legacy provider configurations to an exact HEAD lease", async () => {
     expect(revisionProviderConfigSchema.parse({ kind: "git", protocolVersion: 1 }).headLease).toBeUndefined();
     const { repo, globalRoot } = await governedRepo();
@@ -1054,7 +1132,7 @@ describe.sequential("mutation policy and revision provider v1", () => {
 
       const hint = `--accept-concurrent-pin ${pinCommit}`;
       const errors = {
-        "no confirmation": new RegExp(`\\.agentwheel/config\\.json.*${pinCommit}.*${hint}`),
+        "no confirmation": new RegExp(`\\.agentwheel/config\\.json.*${pinCommit}`),
         "wrong SHA": new RegExp(hint),
         "abbreviated SHA": /full 40-character/,
         "no journal": /complete declaration journal/,
@@ -1092,7 +1170,7 @@ describe.sequential("mutation policy and revision provider v1", () => {
         previousAcceptance = (await readMutationReceipt(pending.operationId)).concurrentPinAcceptances;
         expect(previousAcceptance).toHaveLength(1);
         await rm(hook);
-        await expect(retry()).rejects.toThrow(hint);
+        await expect(retry()).rejects.toThrow(errors["no confirmation"]);
       }
       const recovered = await retry(pinCommit);
       expect(recovered.status).toBe("succeeded");

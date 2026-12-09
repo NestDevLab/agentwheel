@@ -54,8 +54,8 @@ Exact product paths and before/after hashes are still verified. Branch and index
 hooks, reason/trailers, and apply-journal verification remain mandatory.
 
 A concurrent commit to the root `.agentwheel/config.json` blocks a pending profile graph-lock
-retry by default. For an eligible pin, the error shows its commit SHA and path. Inspect the
-commit and verify that the pin is safe for the pending locks, then confirm that exact commit with
+retry by default. The lease error shows the conflicting path and commit SHA. Inspect the commit
+and verify that the pin is safe for the pending locks, then confirm that exact commit with
 `agentwheel mutation finalize <operation-id> --accept-concurrent-pin <commit-sha>` or
 `agentwheel mutation recover <operation-id> --accept-concurrent-pin <commit-sha>`.
 Use the full 40-character lowercase Git commit SHA. Agentwheel leaves the dependency judgment
@@ -77,10 +77,10 @@ ordinary retry behavior.
 
 Agentwheel records the confirmed SHA, path, and timestamp in the durable receipt before
 requesting provider completion. Inspect the record with `agentwheel mutation show`. If completion
-fails, a new retry that crosses the same pin needs the same flag again. Agentwheel uses the full
-declarations for lease verification and keeps only actual deltas in provider requests. The retry
-preserves the receipt's expected HEAD and provider binding. A command provider must independently
-admit such advancement.
+fails, a new retry that crosses the same pin needs the same flag again. The pin exception uses
+the full declarations for lease verification and keeps only actual deltas in provider requests.
+The retry preserves the receipt's expected HEAD and provider binding. A command provider must
+independently admit such advancement.
 
 A widened lease requires both the original receipt's provider policy and
 `mutationPolicy.revisioning.provider.headLease` in the repository-root

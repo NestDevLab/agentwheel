@@ -161,9 +161,13 @@ describe.sequential("mutation policy and revision provider v1", () => {
         await git(repo, ["commit", "-m", "Restore config location"]);
       }
       if (kind === "dirty-config") await writeFile(workspaceConfigPath(repo), JSON.stringify(config));
-      await expect(assertHeadLease(repo, expected, (await git(repo, ["rev-parse", "HEAD"])).trim(),
-        [kind === "owned-config" ? ".agentwheel/config.json" : "profiles/example/.agentwheel/locks/profile.graph-lock.json"], scopedProvider))
-        .rejects.toThrow();
+      const lockPath = "profiles/example/.agentwheel/locks/profile.graph-lock.json";
+      const graphLock = JSON.stringify(emptyGraphLock("example"));
+      await mkdir(join(repo, lockPath, ".."), { recursive: true });
+      await writeFile(join(repo, lockPath), graphLock);
+      const declarations = [lockPath, ...(kind === "owned-config" ? [".agentwheel/config.json"] : [])];
+      await expect(assertHeadLease(repo, expected, (await git(repo, ["rev-parse", "HEAD"])).trim(), declarations, scopedProvider,
+        [{ path: lockPath, beforeSha256: null, afterSha256: sha256(Buffer.from(graphLock)) }])).rejects.toThrow();
     });
 
   it.each(["wrong-hash", "local-drift", "config", "manifest", "revert", "merge", "missing-proof", "undeclared", "before-hash", "legacy", "empty-declarations"])("refuses recovery projection with %s", async (kind) => {
@@ -942,50 +946,106 @@ describe.sequential("mutation policy and revision provider v1", () => {
     expect((await git(repo, ["rev-parse", "HEAD"])).trim()).not.toBe(before.trim());
   });
 
-  it("finalizes a pending profile lock after an unrelated requestedRef-only pin", async () => {
+  it.each([
+    "disjoint pin", "disjoint pin recovery", "owned config", "formatting only", "incompatible merge parent",
+    "fresh root lock", "pending root lock", "dependent profile lock", "dependent unchanged lock", "declared unchanged lock",
+  ] as const)("checks intervening config changes for graph locks (%s)", async (kind) => {
     const { repo, globalRoot } = await pathScopedRepo();
     const configPath = workspaceConfigPath(repo);
     const config = JSON.parse(await readFile(configPath, "utf8"));
-    config.packages = ["tools-a", "tools-b", "tools-c", "tools-d"].map((name) => ({
+    config.packages = ["tools-a", "tools-b"].map((name) => ({
       name, source: `github:example/${name}`, driver: "git", mode: "pinned", requestedRef: "1".repeat(40),
     }));
-    await commitExternal(repo, ".agentwheel/config.json", JSON.stringify(config));
-    const path = "profiles/example/.agentwheel/locks/profile.graph-lock.json";
-    const before = '{"revision":"original"}\n';
-    const after = '{"revision":"installed"}\n';
+    const configBytes = JSON.stringify(config);
+    await commitExternal(repo, ".agentwheel/config.json", configBytes);
+    const rootLock = kind === "fresh root lock" || kind === "pending root lock";
+    const path = rootLock ? ".agentwheel/locks/root.graph-lock.json"
+      : "profiles/example/.agentwheel/locks/profile.graph-lock.json";
+    if (!rootLock) await commitExternal(repo, "profiles/example/.agentwheel/config.json",
+      JSON.stringify({ schemaVersion: 4, mutationPolicy: config.mutationPolicy }));
+    const lock = emptyGraphLock("example");
+    const name = rootLock || kind === "dependent profile lock" || kind === "dependent unchanged lock" ? "tools-a" : "tools-b";
+    const source = `git:https://github.com/example/${name}.git#${"1".repeat(40)}`;
+    lock.canonical.nodes.push({
+      id: name, name: "resolved-package", version: "1.0.0", source, normalizedSource: source, driver: "git",
+      mode: "pinned", sourceHash: "a".repeat(64), requiredBy: [], selected: ["skills/example"],
+    });
+    const before = JSON.stringify(emptyGraphLock("example"));
+    const unchangedPath = "profiles/example/.agentwheel/locks/unchanged.graph-lock.json";
+    const declaresAnotherLock = kind === "dependent unchanged lock" || kind === "declared unchanged lock";
+    if (declaresAnotherLock) await commitExternal(repo, unchangedPath, JSON.stringify(lock));
+    const after = JSON.stringify(kind === "dependent unchanged lock" ? emptyGraphLock("updated") : lock);
     await commitExternal(repo, path, before);
+    const anticipatedPaths = [join(repo, path)];
+    if (kind === "owned config") anticipatedPaths.push(configPath);
+    if (declaresAnotherLock) anticipatedPaths.push(join(repo, unchangedPath));
+
+    const mutation = await GovernedMutation.begin({
+      workspaceRoot: rootLock ? repo : join(repo, "profiles/example"),
+      globalRoot,
+      commandName: "agentwheel install",
+      reason: "Revise graph lock",
+      anticipatedPaths,
+    });
+    await writeFile(join(repo, path), after);
+    const pinned = structuredClone(config);
+    pinned.packages[0].requestedRef = "2".repeat(40);
+    const pinnedBytes = JSON.stringify(pinned);
+    if (kind === "fresh root lock") {
+      await commitExternal(repo, ".agentwheel/config.json", pinnedBytes);
+      const pinHead = await git(repo, ["rev-parse", "HEAD"]);
+      await expect(mutation!.complete()).rejects.toThrow(/overlaps protected/);
+      expect(await git(repo, ["rev-parse", "HEAD"])).toBe(pinHead);
+      return;
+    }
+
     const hook = join(repo, ".git", "hooks", "pre-commit");
     await writeFile(hook, "#!/bin/sh\nexit 1\n");
     await chmod(hook, 0o755);
-    const mutation = await GovernedMutation.begin({
-      workspaceRoot: repo, globalRoot,
-      commandName: "agentwheel install profile-resources",
-      reason: "Retry completed profile lock revisioning",
-      anticipatedPaths: [join(repo, path)],
-    });
-    declareMutationPath(join(repo, path));
-    await writeFile(join(repo, path), after);
-    await expect(mutation!.complete()).rejects.toThrow(/commit-pending/i);
+    await expect(mutation!.complete()).rejects.toThrow(/commit-pending.*pre-commit/i);
     const pending = await readMutationReceipt(mutation!.operationId);
     expect(pending.status).toBe("commit-pending");
     expect(pending.paths).toEqual([{ path, beforeSha256: sha256(Buffer.from(before)), afterSha256: sha256(Buffer.from(after)) }]);
     await rm(hook);
 
-    const pinned = structuredClone(config);
-    for (const pkg of pinned.packages) pkg.requestedRef = "2".repeat(40);
-    await commitExternal(repo, ".agentwheel/config.json", JSON.stringify(pinned));
+    const interveningBytes = kind === "formatting only" ? JSON.stringify(config, null, 2)
+      : kind === "declared unchanged lock" ? configBytes : pinnedBytes;
+    if (kind === "incompatible merge parent") {
+      await git(repo, ["switch", "-c", "side"]);
+      const changedPolicy = structuredClone(config);
+      changedPolicy.mutationPolicy.reason = "optional";
+      await commitExternal(repo, ".agentwheel/config.json", JSON.stringify(changedPolicy));
+      await git(repo, ["switch", "main"]);
+      await git(repo, ["merge", "--no-commit", "--no-ff", "-s", "ours", "side"]);
+    }
+    if (kind === "declared unchanged lock") {
+      await commitExternal(repo, unchangedPath, JSON.stringify(emptyGraphLock("external")));
+    } else {
+      await commitExternal(repo, ".agentwheel/config.json", interveningBytes);
+    }
     const pinHead = (await git(repo, ["rev-parse", "HEAD"])).trim();
-    expect((await git(repo, ["diff-tree", "--no-commit-id", "--name-only", "-r", pinHead])).trim()).toBe(".agentwheel/config.json");
     expect((await git(repo, ["diff", "--name-only"])).trim()).toBe(path);
 
-    const recovered = await resumeMutation(pending.operationId, "finalize");
+    const action = kind === "pending root lock" || kind === "dependent profile lock" || kind === "disjoint pin recovery"
+      ? "recover" : "finalize";
+    if (kind !== "disjoint pin" && kind !== "disjoint pin recovery") {
+      const expectedError = kind === "incompatible merge parent" ? new RegExp(`overlaps protected.*${pinHead}`) : /overlaps protected/;
+      await expect(resumeMutation(pending.operationId, action)).rejects.toThrow(expectedError);
+      expect((await git(repo, ["rev-parse", "HEAD"])).trim()).toBe(pinHead);
+      expect(await readFile(configPath, "utf8")).toBe(interveningBytes);
+      expect(await readFile(join(repo, path), "utf8")).toBe(after);
+      expect((await readMutationReceipt(pending.operationId)).status).toBe("commit-pending");
+      return;
+    }
+
+    const recovered = await resumeMutation(pending.operationId, action);
     expect(recovered.status).toBe("succeeded");
     expect(recovered.expectedHead).toBe(pending.expectedHead);
     expect(recovered.provider).toEqual(pending.provider);
     expect(recovered.paths).toEqual(pending.paths);
     expect((await git(repo, ["rev-parse", "HEAD^"])).trim()).toBe(pinHead);
     expect((await git(repo, ["diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"])).trim()).toBe(path);
-    expect(await readFile(configPath, "utf8")).toBe(JSON.stringify(pinned));
+    expect(await readFile(configPath, "utf8")).toBe(interveningBytes);
     expect(await readFile(join(repo, path), "utf8")).toBe(after);
     expect(await git(repo, ["status", "--porcelain"])).toBe("");
   });

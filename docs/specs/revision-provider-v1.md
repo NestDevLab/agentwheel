@@ -53,15 +53,22 @@ removed/added paths; change-and-revert history remains an overlap even when the 
 Exact product paths and before/after hashes are still verified. Branch and index compare-and-swap,
 hooks, reason/trailers, and apply-journal verification remain mandatory.
 
-Agentwheel's lease verification permits one narrow root-config exception when that config is
-not an operation-owned path: existing Git packages with explicit pinned mode may change only `requestedRef`
-between full 40-hex commit IDs. Package order, names, count and every other configuration field
-must remain semantically identical. Each intervening commit is checked against every parent;
-policy/provider changes followed by reverts are refused. Config must remain a regular
-non-executable file with no symlink ancestors, and its working bytes must match HEAD. Formatting
-alone does not qualify. This rule applies to preflight and terminal commit verification without
-changing the receipt's expected HEAD or provider binding. A command provider must independently
-admit such advancement; Agentwheel does not override its rejection.
+Only an explicit finalize or recover retry of a pending profile graph-lock mutation can cross a
+root-config pin commit. The retry must declare only profile graph locks under
+`profiles/<profile>/.agentwheel/locks/`, and every receipt delta must be among those locks. A
+declaration of the root config blocks the exception even when the file produced no delta. The
+lock snapshots must match their receipt hashes or, for unchanged locks, remain identical to
+the original Git bytes. A pin is protected if its package alias, name, or Git remote appears
+in any of those graphs.
+
+For other packages, only `requestedRef` on existing Git packages in explicit pinned mode may
+change between full 40-hex commit IDs. Package order, names, count and every other configuration
+field must remain semantically identical. Each intervening commit is checked against every parent
+and a formatting-only change against any parent is refused. Config must remain a regular
+non-executable file with no symlink ancestors, and its working bytes must match HEAD. Agentwheel
+uses the full declarations for lease verification and keeps only actual deltas in provider requests.
+The retry preserves the receipt's expected HEAD and provider binding. A command provider must
+independently admit such advancement.
 
 A widened lease requires both the original receipt's provider policy and
 `mutationPolicy.revisioning.provider.headLease` in the repository-root

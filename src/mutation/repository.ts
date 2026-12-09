@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { lstat, readFile, readlink, readdir } from "node:fs/promises";
 import { dirname, posix, relative, resolve, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { graphLockSchema } from "../model/graph-lock.js";
+import { graphLockSchema, type GraphLockCanonical } from "../model/graph-lock.js";
 import { parseGitSource } from "../source/git-source.js";
 import type { RevisionProviderConfigInput } from "../model/mutation.js";
 import type { RevisionPath } from "./protocol.js";
@@ -122,7 +122,7 @@ async function assertHeadLeaseWithRecovery(
 }
 
 interface ProfileDependencies {
-  names: Set<string>;
+  selectors: Set<string>;
   gitRepositories: Set<string>;
 }
 
@@ -136,8 +136,7 @@ async function readPendingProfileDependencies(
     || pendingPaths.some((entry) => entry.afterSha256 === null || !declarations.includes(entry.path))) return undefined;
 
   const pendingByPath = new Map(pendingPaths.map((entry) => [entry.path, entry]));
-  const names = new Set<string>();
-  const gitRepositories = new Set<string>();
+  const dependencies: ProfileDependencies = { selectors: new Set(), gitRepositories: new Set() };
   try {
     for (const path of declarations) {
       const entry = pendingByPath.get(path);
@@ -153,39 +152,80 @@ async function readPendingProfileDependencies(
         if (entry) snapshots.push(before);
       }
       for (const bytes of snapshots) {
-        const { roots, nodes } = graphLockSchema.parse(JSON.parse(bytes.toString("utf8"))).canonical;
-        for (const root of roots) names.add(root.rootId);
-        for (const node of nodes) {
-          names.add(node.name);
-          if (node.driver !== "git") continue;
-          const identity = gitRepositoryIdentity(node.source);
-          if (!identity) return undefined;
-          gitRepositories.add(identity);
-        }
+        const { canonical } = graphLockSchema.parse(JSON.parse(bytes.toString("utf8")));
+        if (!collectProfileDependencies(canonical, dependencies)) return undefined;
       }
     }
   } catch {
     // Without receipt-verified dependency evidence, a root-config change remains an overlap.
     return undefined;
   }
-  return { names, gitRepositories };
+  return dependencies;
 }
 
-/** Only explicit host/owner/repo remotes can establish disjointness. */
+/** Collect all package selectors and require a known repository for every resolved node. */
+function collectProfileDependencies(
+  { roots, nodes, edges, includeEdges }: GraphLockCanonical,
+  { selectors, gitRepositories }: ProfileDependencies,
+): boolean {
+  const nodeIds = new Set(nodes.map(({ id }) => id));
+  if (nodeIds.size !== nodes.length || nodes.some(({ driver }) => driver !== "git")
+    || roots.some(({ graphNodeId }) => !nodeIds.has(graphNodeId))
+    || edges.some(({ from, to }) => !nodeIds.has(from) || !nodeIds.has(to))
+    || includeEdges.some(({ fromNodeId, toNodeId }) => !nodeIds.has(fromNodeId) || !nodeIds.has(toNodeId))) return false;
+
+  for (const { rootId } of roots) selectors.add(rootId);
+  for (const { name, id } of nodes) {
+    selectors.add(name);
+    selectors.add(id);
+  }
+  for (const { alias } of [...edges, ...includeEdges]) selectors.add(alias);
+
+  // An edge can retain a declared selector (e.g. a registry name) alongside its resolved node.
+  const gitSources = new Set(nodes.map(({ source }) => source));
+  for (const { source, normalizedSource } of [...roots, ...nodes, ...edges]) {
+    for (const value of [source, normalizedSource]) {
+      const selector = value.trim();
+      selectors.add(selector);
+      const registry = /^registry:([^:]+)(?::(.+))?$/u.exec(selector);
+      if (registry?.[1]) selectors.add(registry[1].trim());
+      const remote = registry?.[2] ?? selector;
+      if (/^(?:github|git):/u.test(remote)) gitSources.add(remote);
+    }
+  }
+  for (const source of gitSources) {
+    const identity = gitRepositoryIdentity(source);
+    if (!identity) return false;
+    gitRepositories.add(identity);
+  }
+  return true;
+}
+
+const defaultGitPorts = new Map([["http", 80], ["https", 443], ["ssh", 22], ["git", 9418]]);
+
+/** Grant disjointness only for known GitHub endpoints and unambiguous owner/repo paths. */
 function gitRepositoryIdentity(source: string): string | undefined {
   const { url } = parseGitSource(source.trim());
-  if (/[\s\\]/u.test(url)) return undefined;
-  const scp = /^(?:[\w.-]+@)?([\w.-]+):([^/].*)$/u.exec(url);
-  const remote = new URL(scp ? `ssh://${scp[1]}/${scp[2]}` : url);
-  if (!["http:", "https:", "ssh:", "git:"].includes(remote.protocol) || remote.search) return undefined;
+  if (!/^[!-~]+$/u.test(url) || /[\\?#]/u.test(url)) return undefined;
+  const explicit = /^(?<scheme>https?|ssh|git):\/\/(?:[^/@]+@)?(?<host>[a-z0-9.-]+)(?::(?<port>[0-9]+))?\/(?<path>.+)$/iu.exec(url)?.groups;
+  const scp = /^(?:[\w.-]+@)?(?<host>[a-z0-9.-]+):(?<path>[^/].*)$/iu.exec(url)?.groups;
+  const remote = explicit ?? scp;
+  if (!remote?.host || !remote.path) return undefined;
 
-  const hostname = remote.hostname.toLowerCase().replace(/\.$/u, "");
-  const path = remote.pathname.replace(/\/+$/u, "").replace(/\.git$/iu, "");
-  if (!/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/u.test(hostname) || !/^\/[a-z0-9_.-]+\/[a-z0-9_.-]+$/iu.test(path)) {
+  const host = remote.host.toLowerCase().replace(/\.$/u, "");
+  const scheme = remote.scheme?.toLowerCase() ?? "ssh";
+  if (host === "ssh.github.com") {
+    if (scheme !== "ssh" || Number(remote.port) !== 443) return undefined;
+  } else if ((host !== "github.com" && host !== "www.github.com")
+    || (remote.port !== undefined && Number(remote.port) !== defaultGitPorts.get(scheme))) {
     return undefined;
   }
-  if (hostname === "github.com" || hostname === "ssh.github.com") return `github.com${path.toLowerCase()}`;
-  return `${hostname}${path}`;
+
+  // Inspect the raw path so dot segments and encoded separators cannot disappear during URL parsing.
+  const path = /^([a-z0-9]+(?:-[a-z0-9]+)*)\/([a-z0-9_.-]+)\/?$/iu.exec(remote.path);
+  const repo = path?.[2]?.replace(/\.git$/iu, "");
+  if (!path?.[1] || !repo || repo === "." || repo === "..") return undefined;
+  return `github.com/${path[1].toLowerCase()}/${repo.toLowerCase()}`;
 }
 
 /** A pending profile lock can cross unrelated pins only, with every parent checked. */
@@ -256,7 +296,8 @@ function isDisjointPinDiff(
       || typeof oldRef !== "string" || !/^[a-f0-9]{40}$/iu.test(oldRef)
       || typeof newRef !== "string" || !/^[a-f0-9]{40}$/iu.test(newRef)
       || typeof oldPackage.source !== "string"
-      || dependencies.names.has(oldPackage.name)) return false;
+      || dependencies.selectors.has(oldPackage.name)
+      || dependencies.selectors.has(oldPackage.source.trim())) return false;
     const identity = gitRepositoryIdentity(oldPackage.source);
     if (!identity || dependencies.gitRepositories.has(identity)) return false;
     changed = true;

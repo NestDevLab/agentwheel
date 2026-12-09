@@ -58,10 +58,13 @@ root-config pin commit. The original declaration journal must contain only profi
 under `profiles/<profile>/.agentwheel/locks/` and include every receipt delta. A missing journal
 blocks the exception. A root-config declaration also blocks the exception even when the file
 produced no delta. The lock snapshots must match their receipt hashes or, for unchanged locks,
-remain identical to the original Git bytes. A pin is protected if its package alias, name, or
-Git repository appears in any of those graphs. Repository comparison uses the normalized host
-and owner/repo across transports and ignores the trailing `.git` suffix. An unknown Git
-repository identity blocks the exception.
+remain identical to the original Git bytes. A pin is protected when its name or source matches
+a package selector in any of those graphs, including dependency edge aliases and sources, or
+when its Git repository appears anywhere in those graphs. To prove a pin is disjoint, the pin
+and every resolved package in the graph must have a recognizable GitHub repository identity.
+The comparison folds GitHub hostname aliases and owner/repo casing, and ignores user information, the default port,
+the trailing slash, and the `.git` suffix. Other hosts, local sources, and ambiguous remote
+paths block the exception.
 
 For other packages, only `requestedRef` on existing Git packages in explicit pinned mode may
 change between full 40-hex commit IDs. Package order, names, count and every other configuration

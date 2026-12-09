@@ -947,21 +947,47 @@ describe.sequential("mutation policy and revision provider v1", () => {
     expect((await git(repo, ["rev-parse", "HEAD"])).trim()).not.toBe(before.trim());
   });
 
-  const remoteOverlapCases: Record<string, [pinSource: string, graphSource: string] | undefined> = {
-    "HTTPS and SSH": ["github:example/tools-a", "git:ssh://git@github.com/example/tools-a.git"],
-    "scp-like and SSH": ["git:git@GITHUB.COM:example/tools-a.git", "git:ssh://git@github.com/example/tools-a.git"],
-    "with and without .git": ["git:https://code.example.test/example/tools-a.git", "git:https://CODE.EXAMPLE.TEST/example/tools-a"],
-    "unknown pin remote": ["git:../tools-a", "git:https://github.com/example/tools-b.git"],
-    "unknown graph remote": ["github:example/tools-a", "git:../tools-b"],
+  const pinRetryCases: Record<string, {
+    pinSource?: string;
+    graphSource?: string;
+    edge?: { alias: string; source?: string };
+    disjoint?: boolean;
+  } | undefined> = {
+    "HTTPS and SSH": { graphSource: "git:ssh://git@github.com/example/tools-a.git" },
+    "scp-like and SSH": { pinSource: "git:git@GITHUB.COM:example/tools-a.git", graphSource: "git:ssh://git@github.com/example/tools-a.git" },
+    "GitHub SSH on port 443": { graphSource: "git:ssh://git@ssh.github.com:443/example/tools-a.git" },
+    "with and without .git": { graphSource: "git:https://github.com/example/tools-a" },
+    "www.github.com": { graphSource: "git:https://www.github.com/example/tools-a.git" },
+    "explicit default port": { graphSource: "git:https://github.com:443/example/tools-a.git" },
+    "URL username": { graphSource: "git:https://reader@github.com/example/tools-a.git" },
+    "mixed-case owner and repository": { graphSource: "git:https://github.com/Example/Tools-A.git" },
+    "trailing slash": { graphSource: "git:https://github.com/example/tools-a.git/" },
+    "edge-only dependency alias": { edge: { alias: "tools-a" } },
+    "edge-only dependency source name": { edge: { alias: "dependency", source: "tools-a" } },
+    "edge-only Git repository": { edge: { alias: "dependency", source: "git:https://github.com/example/tools-a.git" } },
+    "unknown pin host": { pinSource: "git:https://code.example.test/example/tools-a.git" },
+    "unknown graph host": { graphSource: "git:https://code.example.test/example/tools-b.git" },
+    "local pin remote": { pinSource: "git:../tools-a" },
+    "local graph remote": { graphSource: "git:../tools-b" },
+    "file URL in graph": { graphSource: "git:file:///example/tools-b" },
+    "dot segment in graph remote": { graphSource: "git:https://github.com/example/../example/tools-b.git" },
+    "non-default HTTPS port": { graphSource: "git:https://github.com:8443/example/tools-b.git" },
+    "disjoint normalized GitHub remote": {
+      graphSource: "git:https://reader@WWW.GITHUB.COM:443/Example/Tools-B.git/",
+      disjoint: true,
+    },
   };
+  const retryActions = ["finalize", "recover"] as const;
 
   it.each([
-    "disjoint pin", "disjoint pin recovery", "owned config", "owned config without journal", "formatting only", "incompatible merge parent",
-    "fresh root lock", "pending root lock", "dependent profile lock", "dependent unchanged lock", "declared unchanged lock",
-    ...Object.keys(remoteOverlapCases),
-  ])("checks intervening config changes for graph locks (%s)", async (kind) => {
+    ...[
+      "disjoint pin", "disjoint pin recovery", "owned config", "owned config without journal", "formatting only", "incompatible merge parent",
+      "fresh root lock", "pending root lock", "dependent profile lock", "dependent unchanged lock", "declared unchanged lock",
+    ].map((kind) => ({ kind, retryAction: undefined })),
+    ...Object.keys(pinRetryCases).flatMap((kind) => retryActions.map((retryAction) => ({ kind, retryAction }))),
+  ])("checks intervening config changes for graph locks ($kind, $retryAction)", async ({ kind, retryAction }) => {
     const { repo, globalRoot, stateRoot } = await pathScopedRepo();
-    const [pinSource, graphSource] = remoteOverlapCases[kind] ?? [];
+    const { pinSource, graphSource, edge, disjoint = false } = pinRetryCases[kind] ?? {};
     const configPath = workspaceConfigPath(repo);
     const config = JSON.parse(await readFile(configPath, "utf8"));
     config.packages = ["tools-a", "tools-b"].map((name) => ({
@@ -983,6 +1009,16 @@ describe.sequential("mutation policy and revision provider v1", () => {
       id: name, name: "resolved-package", version: "1.0.0", source, normalizedSource: source, driver: "git",
       mode: "pinned", sourceHash: "a".repeat(64), requiredBy: [], selected: ["skills/example"],
     });
+    if (edge) {
+      const parentSource = `git:https://github.com/example/parent.git#${"1".repeat(40)}`;
+      lock.canonical.nodes.push({
+        ...lock.canonical.nodes[0]!, id: "parent", name: "parent", source: parentSource, normalizedSource: parentSource,
+      });
+      lock.canonical.edges.push({
+        from: "parent", to: name, alias: edge.alias, source: edge.source ?? graphRemote, normalizedSource: source,
+        mode: "pinned", optional: false, selected: ["skills/example"],
+      });
+    }
     const before = JSON.stringify(emptyGraphLock("example"));
     const unchangedPath = "profiles/example/.agentwheel/locks/unchanged.graph-lock.json";
     const declaresAnotherLock = kind === "dependent unchanged lock" || kind === "declared unchanged lock";
@@ -1039,13 +1075,13 @@ describe.sequential("mutation policy and revision provider v1", () => {
     const pinHead = (await git(repo, ["rev-parse", "HEAD"])).trim();
     expect((await git(repo, ["diff", "--name-only"])).trim()).toBe(path);
 
-    const action = kind === "pending root lock" || kind === "dependent profile lock" || kind === "disjoint pin recovery"
-      ? "recover" : "finalize";
+    const action = retryAction ?? (kind === "pending root lock" || kind === "dependent profile lock" || kind === "disjoint pin recovery"
+      ? "recover" : "finalize");
     if (kind === "owned config without journal") {
       await expect(resumeMutation(pending.operationId, action)).rejects.toThrow(/overlaps protected/);
       await rm(join(stateRoot, "declarations", `${pending.operationId}.jsonl`));
     }
-    if (kind !== "disjoint pin" && kind !== "disjoint pin recovery") {
+    if (!disjoint && kind !== "disjoint pin" && kind !== "disjoint pin recovery") {
       const expectedError = kind === "incompatible merge parent" ? new RegExp(`overlaps protected.*${pinHead}`) : /overlaps protected/;
       await expect(resumeMutation(pending.operationId, action)).rejects.toThrow(expectedError);
       expect((await git(repo, ["rev-parse", "HEAD"])).trim()).toBe(pinHead);

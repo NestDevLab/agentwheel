@@ -24,6 +24,7 @@ import {
   acquireMutationLock,
   createMutationReceipt,
   listMutationReceipts,
+  matchesMutationDeclarationProof,
   mutationStateRoot,
   readMutationReceipt,
   updateMutationReceipt,
@@ -163,7 +164,49 @@ describe.sequential("mutation policy and revision provider v1", () => {
     },
   );
 
-  it("collects deltas from the same declaration snapshot hashed in the receipt", async () => {
+  it.skipIf(!process.env.AGENTWHEEL_V1_CLI).each(ordinaryRetryActions)(
+    "keeps ordinary profile lock receipts readable and retryable by the previous CLI (%s)", async (action) => {
+      const { repo, globalRoot } = await pathScopedRepo();
+      const profile = "profiles/example";
+      const lockPath = `${profile}/.agentwheel/locks/profile.graph-lock.json`;
+      await commitExternal(repo, `${profile}/.agentwheel/config.json`,
+        await readFile(workspaceConfigPath(repo), "utf8"));
+      await commitExternal(repo, lockPath, JSON.stringify(emptyGraphLock("original")));
+      const begin = () => GovernedMutation.begin({
+        workspaceRoot: join(repo, profile), globalRoot, commandName: "agentwheel install",
+        reason: "Update profile lock", anticipatedPaths: [join(repo, lockPath)],
+      });
+      const previousCli = async (...args: string[]) => {
+        const { stdout } = await execFileAsync(process.execPath, [
+          process.env.AGENTWHEEL_V1_CLI!, "--no-update-check", "mutation", ...args, "--json",
+        ], { cwd: repo, env: { ...process.env, HOME: globalRoot } });
+        return JSON.parse(stdout);
+      };
+
+      const completed = (await begin())!;
+      await writeFile(join(repo, lockPath), JSON.stringify(emptyGraphLock("completed")));
+      const succeeded = await completed.complete();
+      const interrupted = (await begin())!;
+      const pendingBytes = JSON.stringify(emptyGraphLock("pending"));
+      await writeFile(join(repo, lockPath), pendingBytes);
+      const hook = join(repo, ".git", "hooks", "pre-commit");
+      await writeFile(hook, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+      await expect(interrupted.complete()).rejects.toThrow(/commit-pending.*pre-commit/i);
+      await rm(hook);
+      const pending = await readMutationReceipt(interrupted.operationId);
+
+      expect(await previousCli("list")).toEqual(expect.arrayContaining([succeeded, pending]));
+      expect(await previousCli("show", succeeded.operationId)).toEqual(succeeded);
+      expect(await previousCli("show", pending.operationId)).toEqual(pending);
+      expect(await previousCli(action, succeeded.operationId)).toEqual(succeeded);
+      expect(await previousCli(action, pending.operationId)).toMatchObject({ status: "succeeded", paths: pending.paths });
+      expect(await git(repo, ["show", `HEAD:${lockPath}`])).toBe(pendingBytes);
+      expect(await git(repo, ["status", "--porcelain"])).toBe("");
+    },
+    60_000,
+  );
+
+  it("binds the declaration proof to the snapshot used to collect receipt deltas", async () => {
     const { repo, globalRoot, stateRoot } = await pathScopedRepo();
     const lockPath = "profiles/example/.agentwheel/locks/profile.graph-lock.json";
     await commitExternal(repo, lockPath, JSON.stringify(emptyGraphLock("original")));
@@ -186,8 +229,13 @@ describe.sequential("mutation policy and revision provider v1", () => {
     const receipt = await mutation!.complete();
     expect(receipt.status).toBe("succeeded");
     expect(receipt.paths.map((entry) => entry.path)).toEqual([lockPath]);
-    expect(receipt.declarationJournalSha256).toBe(sha256(originalJournal));
-    expect(await readFile(journalPath, "utf8")).toContain('"other.txt"');
+    expect(receipt).not.toHaveProperty("declarationJournalSha256");
+    const originalDigest = sha256(originalJournal);
+    expect(await matchesMutationDeclarationProof(receipt, originalDigest)).toBe(true);
+    expect(await matchesMutationDeclarationProof(receipt, sha256(await readFile(journalPath)))).toBe(false);
+    expect(await matchesMutationDeclarationProof({ ...receipt, expectedHead: "0".repeat(40) }, originalDigest)).toBe(false);
+    const changedPaths = receipt.paths.map((entry) => ({ ...entry, afterSha256: "0".repeat(64) }));
+    expect(await matchesMutationDeclarationProof({ ...receipt, paths: changedPaths }, originalDigest)).toBe(false);
   });
 
   it("defaults legacy provider configurations to an exact HEAD lease", async () => {
@@ -1083,7 +1131,7 @@ describe.sequential("mutation policy and revision provider v1", () => {
 
   const concurrentPinCases = [
     "no confirmation", "confirmed", "wrong SHA", "abbreviated SHA", "no journal", "truncated journal",
-    "declared config", "another config field", "another file", "formatting only", "incompatible merge parent",
+    "changed journal bytes", "declared config", "another config field", "another file", "formatting only", "incompatible merge parent",
     "another pin commit", "no config change", "ordinary mutation", "root lock", "changed unchanged-lock",
     "provider failure after confirmation", "confirmed with a resolved runtime journal",
   ] as const;
@@ -1154,6 +1202,10 @@ describe.sequential("mutation policy and revision provider v1", () => {
       if (kind === "truncated journal") {
         await writeFile(journalPath, `${JSON.stringify({ path })}\n`);
       }
+      if (kind === "changed journal bytes") {
+        // A duplicate record keeps the same declared path set but changes the original journal.
+        appendFileSync(journalPath, `${JSON.stringify({ path })}\n`);
+      }
 
       const pinned = structuredClone(config);
       pinned.packages[0].requestedRef = "2".repeat(40);
@@ -1190,6 +1242,7 @@ describe.sequential("mutation policy and revision provider v1", () => {
         "abbreviated SHA": /full 40-character/,
         "no journal": /complete declaration journal/,
         "truncated journal": /complete declaration journal/,
+        "changed journal bytes": /complete declaration journal/,
         "declared config": /config\.json.*declared it/,
         "another config field": /overlaps protected path/,
         "another file": /overlaps protected path/,

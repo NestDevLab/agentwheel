@@ -22,6 +22,8 @@ import { gitCommitShaSchema, mutationOperationIdSchema, mutationReasonSchema, re
 import {
   acquireMutationLock,
   createMutationReceipt,
+  matchesMutationDeclarationProof,
+  writeMutationDeclarationProof,
   readMutationReceipt,
   updateMutationReceipt,
   type MutationLock,
@@ -195,10 +197,12 @@ export class GovernedMutation {
         && journal?.sha256 && hasProfileLockRetryPaths({ declarations: journal.paths, pendingPaths: paths })
         && declaredMutationPaths().every((path) => journal.paths.includes(path))
         ? journal.sha256 : undefined;
+      if (declarationJournalSha256) {
+        await writeMutationDeclarationProof({ ...this.receipt, paths }, declarationJournalSha256);
+      }
       this.receipt = await updateMutationReceipt(this.receipt, {
         paths,
         status: "mutation-applied",
-        ...(declarationJournalSha256 || this.receipt.declarationJournalSha256 ? { declarationJournalSha256 } : {}),
       });
     } catch (error) {
       this.receipt = await updateMutationReceipt(this.receipt, {
@@ -468,7 +472,7 @@ export async function resumeMutation(
       if (receipt.noCommit || provider.headLease !== "path-scoped" || !hasProfileLockRetryPaths(headLease)) {
         throw new Error("--accept-concurrent-pin requires a pending profile graph-lock mutation with a path-scoped HEAD lease.");
       }
-      if (journal.sha256 !== receipt.declarationJournalSha256) {
+      if (!await matchesMutationDeclarationProof(receipt, journal.sha256)) {
         throw new Error("--accept-concurrent-pin requires a complete declaration journal matching the pending receipt.");
       }
     }

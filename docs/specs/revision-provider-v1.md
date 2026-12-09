@@ -68,16 +68,20 @@ must remain regular and non-executable with no symlink ancestors, and its workin
 match HEAD. Each intervening commit is checked against every parent. A formatting-only change
 against any parent or another config-changing commit blocks the retry.
 
-The complete declaration journal must match the digest recorded with the pending deltas of an
-eligible mutation. The journal must declare only profile graph locks under
+The complete declaration journal must match the proof stored beside it in
+`declarations/<operation-id>.proof.json` when Agentwheel collected the deltas. The proof binds
+the journal digest to the operation, repository, original HEAD, and receipt deltas. The journal
+must declare only profile graph locks under
 `profiles/<profile>/.agentwheel/locks/` and include every receipt delta. Declaring the root config
 blocks confirmation even when it produced no delta.
 The lock snapshots must match the receipt hashes or, for unchanged locks, remain identical to
-the original Git bytes. Existing receipts without the journal digest remain readable and retain
-ordinary retry behavior.
+the original Git bytes. Ordinary receipts retain the v1 format and support ordinary retries even
+when the proof is unavailable.
 
 Agentwheel records the confirmed SHA, path, and timestamp in the durable receipt before
-requesting provider completion. Inspect the record with `agentwheel mutation show`. If completion
+requesting provider completion. Once a receipt records a confirmation, it requires an Agentwheel
+version that supports `--accept-concurrent-pin` to read or retry it.
+Inspect the record with `agentwheel mutation show`. If completion
 fails, a new retry that crosses the same pin needs the same flag again. The pin exception uses
 the full declarations for lease verification and keeps only actual deltas in provider requests.
 The retry preserves the receipt's expected HEAD and provider binding. A command provider must

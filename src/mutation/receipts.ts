@@ -79,7 +79,6 @@ const mutationReceiptBaseSchema = z.object({
   provider: revisionProviderConfigSchema.nullable(),
   preexistingPaths: z.array(preexistingPathSchema),
   paths: z.array(revisionPathSchema),
-  declarationJournalSha256: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   concurrentPinAcceptances: z.array(z.object({
     commitSha: gitCommitShaSchema,
     path: z.literal(".agentwheel/config.json"),
@@ -127,6 +126,37 @@ export function mutationStateRoot(): string {
   return resolve(process.env.AGENTWHEEL_MUTATION_STATE_ROOT ?? join(homedir(), ".agentwheel", "mutations"));
 }
 
+type DeclarationProofReceipt = Pick<MutationReceipt, "operationId" | "repositoryRoot" | "expectedHead" | "paths">;
+
+export async function writeMutationDeclarationProof(receipt: DeclarationProofReceipt, journalSha256: string): Promise<void> {
+  await writeSecureJson(declarationProofPath(receipt.operationId), declarationProofDigest(receipt, journalSha256));
+}
+
+export async function matchesMutationDeclarationProof(receipt: DeclarationProofReceipt, journalSha256: string): Promise<boolean> {
+  try {
+    const stored = await readFile(declarationProofPath(receipt.operationId), "utf8");
+    return stored.trim() === JSON.stringify(declarationProofDigest(receipt, journalSha256));
+  } catch (error) {
+    if (isMissing(error)) return false;
+    throw error;
+  }
+}
+
+function declarationProofPath(operationId: string): string {
+  return join(mutationStateRoot(), "declarations", `${mutationOperationIdSchema.parse(operationId)}.proof.json`);
+}
+
+function declarationProofDigest(receipt: DeclarationProofReceipt, journalSha256: string): string {
+  // Receipt revisions and statuses can change as the same deltas are retried.
+  return createHash("sha256").update(canonicalJson({
+    operationId: receipt.operationId,
+    repositoryRoot: receipt.repositoryRoot,
+    expectedHead: receipt.expectedHead,
+    paths: receipt.paths,
+    journalSha256,
+  })).digest("hex");
+}
+
 export async function createMutationReceipt(
   receipt: Omit<MutationReceipt, "version" | "revision" | "receiptDigest" | "createdAt" | "updatedAt">,
 ): Promise<MutationReceipt> {
@@ -164,7 +194,7 @@ export async function createMutationReceipt(
 
 export async function updateMutationReceipt(
   receipt: MutationReceipt,
-  patch: Partial<Pick<MutationReceipt, "paths" | "declarationJournalSha256" | "concurrentPinAcceptances" | "runtimeJournals" | "status" | "providerResponse" | "error">>,
+  patch: Partial<Pick<MutationReceipt, "paths" | "concurrentPinAcceptances" | "runtimeJournals" | "status" | "providerResponse" | "error">>,
 ): Promise<MutationReceipt> {
   const path = receiptPath(receipt.operationId);
   const release = await acquireReceiptUpdateLock(path, receipt.operationId);

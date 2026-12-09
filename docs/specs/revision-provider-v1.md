@@ -54,7 +54,7 @@ Exact product paths and before/after hashes are still verified. Branch and index
 hooks, reason/trailers, and apply-journal verification remain mandatory.
 
 A concurrent commit to the root `.agentwheel/config.json` blocks a pending profile graph-lock
-retry by default. The lease error shows the conflicting path and commit SHA. Inspect the commit
+retry by default. The lease error shows the conflicting commit SHA. Inspect the commit
 and verify that the pin is safe for the pending locks, then confirm that exact commit with
 `agentwheel mutation finalize <operation-id> --accept-concurrent-pin <commit-sha>` or
 `agentwheel mutation recover <operation-id> --accept-concurrent-pin <commit-sha>`.
@@ -68,9 +68,10 @@ must remain regular and non-executable with no symlink ancestors, and its workin
 match HEAD. Each intervening commit is checked against every parent. A formatting-only change
 against any parent or another config-changing commit blocks the retry.
 
-The complete declaration journal must match the digest recorded in the pending receipt. It must
-contain only profile graph locks under `profiles/<profile>/.agentwheel/locks/` and include every
-receipt delta. Declaring the root config blocks confirmation even when it produced no delta.
+The complete declaration journal must match the digest recorded with the pending deltas of an
+eligible mutation. The journal must declare only profile graph locks under
+`profiles/<profile>/.agentwheel/locks/` and include every receipt delta. Declaring the root config
+blocks confirmation even when it produced no delta.
 The lock snapshots must match the receipt hashes or, for unchanged locks, remain identical to
 the original Git bytes. Existing receipts without the journal digest remain readable and retain
 ordinary retry behavior.

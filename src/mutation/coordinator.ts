@@ -179,7 +179,6 @@ export class GovernedMutation {
   async complete(action: "finalize" | "recover" = "finalize"): Promise<MutationReceipt> {
     if (this.closed) return this.receipt;
     let paths: RevisionPath[];
-    let journalPaths: string[];
     try {
       const pendingRuntimeJournals = this.receipt.runtimeJournals.filter((entry) => entry.status !== "resolved");
       if (pendingRuntimeJournals.length > 0) {
@@ -188,14 +187,18 @@ export class GovernedMutation {
         );
       }
       this.receipt = await updateMutationReceipt(this.receipt, { status: "handler-succeeded" });
-      const journal = readMutationDeclarationJournal(this.operationId);
-      const journalCoversActivePaths = journal && declaredMutationPaths().every((path) => journal.paths.includes(path));
-      journalPaths = journal?.paths ?? [];
-      paths = await this.collectPaths(action === "recover" && this.runtimeRecovery, journalPaths);
+      const journal = this.receipt.repositoryRoot && this.receipt.expectedHead && this.baseline
+        ? readMutationDeclarationJournal(this.operationId) : undefined;
+      paths = await this.collectPaths(action === "recover" && this.runtimeRecovery, journal?.paths ?? []);
+      // Capture the proof at collection time for a later explicit pin retry.
+      const declarationJournalSha256 = this.receipt.provider?.headLease === "path-scoped" && !this.receipt.noCommit
+        && journal?.sha256 && hasProfileLockRetryPaths({ declarations: journal.paths, pendingPaths: paths })
+        && declaredMutationPaths().every((path) => journal.paths.includes(path))
+        ? journal.sha256 : undefined;
       this.receipt = await updateMutationReceipt(this.receipt, {
         paths,
         status: "mutation-applied",
-        declarationJournalSha256: journalCoversActivePaths ? journal.sha256 : undefined,
+        ...(declarationJournalSha256 || this.receipt.declarationJournalSha256 ? { declarationJournalSha256 } : {}),
       });
     } catch (error) {
       this.receipt = await updateMutationReceipt(this.receipt, {
@@ -216,11 +219,10 @@ export class GovernedMutation {
 
       const provider = this.policy.revisioning.provider;
       const request = this.runtimeRecovery && action === "recover"
-        ? await recoveryProviderRequest(this.receipt)
+        ? await recoveryProviderRequest(this.receipt, paths)
         : providerRequest(this.receipt, action, paths);
       const providerOptions = {
         workspaceRoot: this.receipt.workspaceRoot,
-        headLease: { declarations: journalPaths },
       };
       await invokeRevisionProvider(provider, revisionProviderRequestSchema.parse({ ...request, action: "preflight" }), providerOptions);
       if (this.runtimeRecovery) await verifyRecoveryProjection(this.receipt, request);
@@ -455,7 +457,7 @@ export async function resumeMutation(
     let headLease: ProfileLockRetry | undefined;
     if (confirmation) {
       const journal = readMutationDeclarationJournal(receipt.operationId);
-      if (!journal?.sha256 || journal.sha256 !== receipt.declarationJournalSha256) {
+      if (!journal?.sha256) {
         throw new Error("--accept-concurrent-pin requires a complete declaration journal matching the pending receipt.");
       }
       const declarations = journal.paths;
@@ -466,17 +468,25 @@ export async function resumeMutation(
       if (receipt.noCommit || provider.headLease !== "path-scoped" || !hasProfileLockRetryPaths(headLease)) {
         throw new Error("--accept-concurrent-pin requires a pending profile graph-lock mutation with a path-scoped HEAD lease.");
       }
+      if (journal.sha256 !== receipt.declarationJournalSha256) {
+        throw new Error("--accept-concurrent-pin requires a complete declaration journal matching the pending receipt.");
+      }
     }
     let paths = receipt.paths;
     const head = await currentHead(repositoryRoot);
     if (paths.length === 0) {
       const declarations = readMutationPathDeclarations(receipt.operationId);
       await assertHeadLease(repositoryRoot, expectedHead, head, receipt.noCommit ? [] : declarations, provider);
-      paths = await collectIntroducedPaths(repositoryRoot, expectedHead, snapshotFromReceipt(receipt), declarations);
+      paths = await collectIntroducedPaths(
+        repositoryRoot,
+        expectedHead,
+        snapshotFromReceipt(receipt),
+        readMutationPathDeclarations(receipt.operationId),
+      );
       receipt = await updateMutationReceipt(receipt, { paths, status: "mutation-applied" });
     }
     const request = action === "recover" && receipt.runtimeJournals.length > 0
-      ? await recoveryProviderRequest(receipt, headLease) : providerRequest(receipt, action, paths);
+      ? await recoveryProviderRequest(receipt, paths, headLease) : providerRequest(receipt, action, paths);
     const providerOptions = { workspaceRoot: receipt.workspaceRoot, headLease };
     await invokeRevisionProvider(provider, revisionProviderRequestSchema.parse({ ...request, action: "preflight" }), providerOptions);
     if (action === "recover") await verifyRecoveryProjection(receipt, request, headLease);
@@ -713,9 +723,8 @@ export function mergeMutationPolicies(
 }
 
 async function recoveryProviderRequest(
-  receipt: MutationReceipt, profileLockRetry?: ProfileLockRetry,
+  receipt: MutationReceipt, paths: RevisionPath[], profileLockRetry?: ProfileLockRetry,
 ): Promise<RevisionProviderRequest> {
-  const paths = receipt.paths;
   const request = providerRequest(receipt, "recover", paths);
   if (receipt.noCommit) return request;
   const head = await currentHead(request.repositoryRoot);
@@ -744,7 +753,7 @@ async function verifyRecoveryProjection(
 ): Promise<void> {
   if (request.expectedHead === receipt.expectedHead) return;
   if (await currentHead(request.repositoryRoot) !== request.expectedHead) throw new Error("Recovery projection HEAD changed.");
-  const verified = await recoveryProviderRequest(receipt, profileLockRetry);
+  const verified = await recoveryProviderRequest(receipt, receipt.paths, profileLockRetry);
   if (JSON.stringify(verified) !== JSON.stringify(request)) throw new Error("Recovery projection changed before provider completion.");
   const repository = await discoverGitRepository(request.repositoryRoot);
   if (!repository) throw new Error("Recovery repository disappeared.");

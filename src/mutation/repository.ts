@@ -50,7 +50,7 @@ export interface ProfileLockRetry {
   declarations: string[];
   pendingPaths: RevisionPath[];
   journalVerified: boolean;
-  confirmation?: { commitSha: string; matched: boolean };
+  confirmation: { commitSha: string; matched: boolean };
 }
 
 /** Missing policy retains the v1 exact-HEAD contract, including old durable receipts. */
@@ -110,7 +110,7 @@ async function assertHeadLeaseWithRecovery(
       if (path === ROOT_CONFIG_PATH && profileLockRetry && touched.every((entry) => entry === ROOT_CONFIG_PATH)) {
         verifiedProfileLocks ??= await verifyPendingProfileLocks(repositoryRoot, expectedHead, profileLockRetry);
         if (verifiedProfileLocks && await isRequestedRefOnlyPinCommit(repositoryRoot, commit, head)) {
-          if (profileLockRetry.confirmation?.commitSha === commit) {
+          if (profileLockRetry.confirmation.commitSha === commit) {
             matchedConfirmation = true;
             continue;
           }
@@ -127,14 +127,17 @@ async function assertHeadLeaseWithRecovery(
         || await hashHeadPath(repositoryRoot, commit, path) !== proof.afterSha256
         || await hashHeadPath(repositoryRoot, head, path) !== proof.afterSha256
         || await hashWorkingPath(repositoryRoot, path) !== proof.afterSha256) {
-        throw new Error(`Git HEAD lease overlaps protected path ${path} in intervening commit ${commit}.`);
+        const protectedPath = profileLockRetry ? `path ${path}` : "paths";
+        throw new Error(`Git HEAD lease overlaps protected ${protectedPath} in intervening commit ${commit}.`);
       }
     }
   }
-  if (matchedConfirmation && profileLockRetry?.confirmation) profileLockRetry.confirmation.matched = true;
+  if (matchedConfirmation && profileLockRetry) profileLockRetry.confirmation.matched = true;
 }
 
-export function hasProfileLockRetryPaths({ declarations, pendingPaths }: ProfileLockRetry): boolean {
+export function hasProfileLockRetryPaths(
+  { declarations, pendingPaths }: Pick<ProfileLockRetry, "declarations" | "pendingPaths">,
+): boolean {
   return pendingPaths.length > 0
     && declarations.every((path) => /^profiles\/[^/]+\/\.agentwheel\/locks\/.+\.graph-lock\.json$/u.test(path))
     && pendingPaths.every((entry) => entry.afterSha256 !== null && declarations.includes(entry.path));

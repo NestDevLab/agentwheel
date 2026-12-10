@@ -25,6 +25,7 @@ import {
   createMutationReceipt,
   listMutationReceipts,
   matchesMutationDeclarationProof,
+  mutationReceiptDigest,
   mutationStateRoot,
   readMutationReceipt,
   updateMutationReceipt,
@@ -1679,6 +1680,38 @@ else {
     await expect(stat(sourceManifestPath)).rejects.toMatchObject({ code: "ENOENT" });
     expect(await readFile(destinationManifestPath)).toEqual(destinationBefore);
     expect(await readFile(runtimePath, "utf8")).toBe("managed\n");
+  });
+
+  it("lists a closed-unapplied receipt with a closure plan digest", async () => {
+    const stateRoot = await tempRoot("agentwheel-receipt-state-");
+    process.env.AGENTWHEEL_MUTATION_STATE_ROOT = stateRoot;
+    const receipt = {
+      version: 1,
+      revision: 2,
+      operationId: "closed-unapplied-1",
+      commandName: "agentwheel ownership retire-stale",
+      reason: "Synthetic receipt for an unapplied retirement",
+      noCommit: false,
+      workspaceRoot: stateRoot,
+      repositoryRoot: null,
+      expectedHead: null,
+      expectedManifestDigest: null,
+      revisionMode: "off",
+      provider: null,
+      preexistingPaths: [],
+      paths: [],
+      runtimeJournals: [],
+      status: "closed-unapplied",
+      closurePlanDigest: "a".repeat(64),
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:01:00.000Z",
+    };
+    const sealedReceipt = { ...receipt, receiptDigest: mutationReceiptDigest(receipt) };
+    const receiptsDir = join(stateRoot, "receipts");
+    await mkdir(receiptsDir);
+    await writeFile(join(receiptsDir, `${receipt.operationId}.json`), JSON.stringify(sealedReceipt));
+
+    await expect(listMutationReceipts()).resolves.toEqual([sealedReceipt]);
   });
 
   it("uses receipt revision/digest CAS and rereads recovery state after acquiring the mutation lock", async () => {

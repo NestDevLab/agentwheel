@@ -26,6 +26,7 @@ const receiptStatusSchema = z.enum([
   "commit-pending",
   "precheck-failed",
   "partial",
+  "closed-unapplied",
   "postcheck-failed",
   "failed",
 ]);
@@ -89,10 +90,18 @@ const mutationReceiptBaseSchema = z.object({
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime(),
   providerResponse: revisionProviderResultSchema.optional(),
+  closurePlanDigest: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   error: z.string().min(1).max(4096).optional(),
 }).strict();
 
 export const mutationReceiptSchema = mutationReceiptBaseSchema.superRefine((receipt, ctx) => {
+  if (receipt.closurePlanDigest !== undefined && receipt.status !== "closed-unapplied") {
+    ctx.addIssue({
+      code: "custom",
+      path: ["closurePlanDigest"],
+      message: "Only closed-unapplied receipts may include a closure plan digest.",
+    });
+  }
   const expected = mutationReceiptDigest(receipt);
   if (receipt.receiptDigest !== expected) {
     ctx.addIssue({

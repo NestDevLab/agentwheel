@@ -434,6 +434,9 @@ export async function resumeMutation(
     throw new Error("--accept-concurrent-pin requires the full 40-character lowercase Git commit SHA.");
   }
   let receipt = await readMutationReceipt(operationId);
+  if (receipt.status === "closed-unapplied") {
+    throw new Error(`Mutation '${receipt.operationId}' is closed-unapplied; finalize/recover is refused.`);
+  }
   assertMaintenanceReceipt(receipt);
   if (["succeeded", "revisioning-skipped", "no-repository-delta"].includes(receipt.status)) {
     if (acceptConcurrentPin !== undefined) throw new Error("--accept-concurrent-pin requires a pending profile graph-lock mutation.");

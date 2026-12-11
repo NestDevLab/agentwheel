@@ -95,6 +95,13 @@ const mutationReceiptBaseSchema = z.object({
 }).strict();
 
 export const mutationReceiptSchema = mutationReceiptBaseSchema.superRefine((receipt, ctx) => {
+  if (receipt.closurePlanDigest !== undefined && receipt.status !== "closed-unapplied") {
+    ctx.addIssue({
+      code: "custom",
+      path: ["closurePlanDigest"],
+      message: "Only closed-unapplied receipts may include a closure plan digest.",
+    });
+  }
   const expected = mutationReceiptDigest(receipt);
   if (receipt.receiptDigest !== expected) {
     ctx.addIssue({

@@ -15,6 +15,13 @@ or implicit repository publication. Existing workspaces remain non-blocking.
    Resolve native includes with cycle protection, count loaded occurrences without
    double-counting embedded provenance, and report incomplete observations explicitly.
    Only certain deterministic budget violations may block, before any install write.
+   A runtime context combines its discoverable user, applicable ancestor and selected
+   workspace inputs, rather than treating adapter ownership as the context boundary.
+   Report conditional bytes separately and unknown roots/settings as incomplete.
+   A certain lower-bound excess may block even if other inputs remain unknown;
+   an estimated or merely possible excess never blocks. Candidate rendering preserves
+   unmanaged content. Shared apply checks precede transport preparation, locks and
+   journals, and revalidate the observed inputs before mutation.
 2. Deterministic diagnostics: exact duplicate blocks across sources, resolvable local
    references, explicitly named skills and documented runtime read limits. Distinguish
    unknown/conditional inputs from verified missing inputs. No network link checks

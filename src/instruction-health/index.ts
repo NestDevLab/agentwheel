@@ -92,7 +92,8 @@ export async function measureInstructionHealth(options: InstructionHealthOptions
     if (conditionalPaths.has(path)) loading = "conditional";
     if (unknownPaths.has(path)) loading = "unknown";
     if (chain.includes(path)) { uncertainties.add(`Native import cycle: ${[...chain, path].join(" -> ")}`); return; }
-    if (chain.length > 5 || loaded.length >= 512) { uncertainties.add(`Native input traversal limit: ${path}`); return; }
+    if (chain.length > 4) { uncertainties.add(`Claude native import depth limit (4 hops): ${path}`); return; }
+    if (loaded.length >= 512) { uncertainties.add(`Native input traversal limit: ${path}`); return; }
     const content = await textAt(path);
     if (content === undefined) { if (chain.length) uncertainties.add(`Missing native import: ${path}`); return; }
     if (adapter.name === "claude" && transport.kind === "local" && loading === "always") {
@@ -168,8 +169,13 @@ export async function measureInstructionHealth(options: InstructionHealthOptions
     }
     let projectRootIndex = ancestors.length - 1;
     for (let index = ancestors.length - 1; index >= 0; index--) {
-      if ((await Promise.all(rootMarkers.map((marker) => transport.pathExists(join(ancestors[index]!, marker))))).some(Boolean)) {
-        projectRootIndex = index; break;
+      try {
+        if ((await Promise.all(rootMarkers.map((marker) => transport.pathExists(join(ancestors[index]!, marker))))).some(Boolean)) {
+          projectRootIndex = index; break;
+        }
+      } catch {
+        uncertainNativeSettings = true;
+        uncertainties.add(`Codex project boundary could not be observed: ${ancestors[index]}`);
       }
     }
     for (const dir of ancestors.slice(Math.max(0, projectRootIndex))) {

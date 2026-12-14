@@ -171,4 +171,25 @@ describe("instruction health", () => {
     expect(report.conditionalBytes).toBe(800); expect(report.budget.blocking).toBe(false);
   });
 
+  it("reports failed Codex boundary probes without throwing or blocking", async () => {
+    const f = await fixture(); await writeFile(join(f.project, "AGENTS.md"), "instructions");
+    const transport = { ...f.transport, pathExists: async (path: string) => {
+      if (path.endsWith("/.git")) throw new Error("probe denied");
+      return f.transport.pathExists(path);
+    } };
+    for (const mode of ["off", "block"] as const) {
+      const report = await measureInstructionHealth({ adapter: codexAdapter, installationType: "local", targetRoot: f.project, transport, policy: { mode, maxBytes: 1 } });
+      expect(report.coverage).toBe("uncertain"); expect(report.budget.blocking).toBe(false);
+      expect(report.uncertainties.join(" ")).toContain("boundary could not be observed");
+    }
+  });
+  it("stops Claude native imports after four hops before reading oversized deeper files", async () => {
+    const f = await fixture(); await writeFile(join(f.project, "CLAUDE.md"), "@./n0.md\n");
+    for (let index = 0; index < 5; index++) await writeFile(join(f.project, `n${index}.md`), index === 4 ? "beyond depth".repeat(100) : `@./n${index + 1}.md\n`);
+    const report = await measureInstructionHealth({ adapter: claudeAdapter, installationType: "local", targetRoot: f.project, transport: f.transport, policy: { mode: "block", maxBytes: 100 } });
+    expect(report.sources.some((source) => source.path.endsWith("n3.md"))).toBe(true);
+    expect(report.sources.some((source) => source.path.endsWith("n4.md"))).toBe(false);
+    expect(report.uncertainties.join(" ")).toContain("4 hops"); expect(report.budget.blocking).toBe(false);
+  });
+
 });

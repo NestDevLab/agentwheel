@@ -258,6 +258,32 @@ describe("plan JSON output", () => {
     });
   });
 
+  it("reports certain configured budget failures through status and doctor exits", async () => {
+    const workspace = await tempRoot(); const source = await mixedPackageFixture("health-exits");
+    await runCli(["install", source, "--adapter", "codex", "--installation-type", "local", "--target-root", workspace, "--only-source", "--no-deps", "--yes"]);
+    await writeWorkspace(workspace, { schemaVersion: 4, packages: [{ name: "health-exits", source, driver: "local", adapter: "codex", installationType: "local", mode: "pinned" }], instructionHealth: { runtimes: { codex: { mode: "block", maxBytes: 1 } } } });
+    for (const command of ["status", "doctor"]) {
+      const failure = await runCli([command, "--adapter", "codex", "--installation-type", "local", "--target-root", workspace, "--json"])
+        .then(() => { throw new Error("Expected a failing instruction budget exit."); }, (error) => error);
+      expect(failure.code).toBe(1);
+      const report = JSON.parse(failure.stdout);
+      const target = command === "status" ? report.targets[0] : report;
+      expect(target.instructionHealth.budget.blocking).toBe(true);
+      if (command === "status") expect(target.health).toBe("FAIL");
+    }
+  });
+
+  it("lets doctor measure an instruction-only custom adapter and warns without a false block", async () => {
+    const workspace = await tempRoot(); const adapterConfig = join(workspace, "adapter.json");
+    await writeFile(adapterConfig, JSON.stringify({ name: "custom", targets: { instructions: { local: { enabled: true, dest: "context.md" } } } }));
+    await writeFile(join(workspace, "context.md"), "unknown native loading");
+    await writeWorkspace(workspace, { schemaVersion: 4, instructionHealth: { runtimes: { custom: { mode: "block", maxBytes: 1 } } } });
+    const result = await runCli(["doctor", "--adapter", "custom", "--adapter-config", adapterConfig, "--installation-type", "local", "--target-root", workspace, "--json"]);
+    const report = JSON.parse(result.stdout);
+    expect(report.instructionHealth.coverage).toBe("uncertain");
+    expect(report.instructionHealth.budget.blocking).toBe(false); expect(report.skills).toEqual([]);
+  });
+
   it("shows instruction health alongside the human plan", async () => {
     const workspace = await tempRoot();
     const source = await skillPackageFixture("json-human-skill");

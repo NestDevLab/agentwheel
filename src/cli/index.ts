@@ -4550,6 +4550,7 @@ async function printStatus(
 ): Promise<void> {
   const report = await collectTargetStatus(target, options);
   printTargetStatus(report);
+  if (!["PASS", "WARN"].includes(report.health)) process.exitCode = 1;
 }
 
 async function collectTargetStatus(target: RuntimeTarget, options: GraphCliOptions): Promise<StatusTarget> {
@@ -4629,7 +4630,8 @@ async function collectTargetStatus(target: RuntimeTarget, options: GraphCliOptio
     targetRoot: state.installRoot, transport: transportForTarget(target),
     policy: config.schemaVersion === 4 ? config.instructionHealth?.runtimes[adapter.name] : undefined });
   const health: StatusHealth[] = [];
-  if (instructionHealth.budget.exceeded || instructionHealth.coverage === "uncertain") health.push("WARN");
+  if (instructionHealth.budget.blocking) health.push("FAIL");
+  else if (instructionHealth.budget.exceeded || instructionHealth.coverage === "uncertain") health.push("WARN");
   if ((!manifest && foreignObservations.length === 0) || !effectiveGraphLock) health.push("FAIL");
   if (pending.error) health.push("DEGRADED");
   if (pending.driftCount > 0 || pending.conflictCount > 0) health.push("FAIL");
@@ -5209,6 +5211,8 @@ async function printDoctor(
     manifest: manifest ? { entries: manifest.entries.length, revision: manifest.revision } : null,
     skills,
   };
+
+  if (instructionHealth.budget.blocking) process.exitCode = 1;
 
   if (options.json) {
     console.log(JSON.stringify(report, null, 2));

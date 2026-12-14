@@ -32,6 +32,11 @@ installation writes. An incomplete observation cannot establish an estimated exc
 its certain lower bound can still prove that a budget has already been exceeded.
 Review coverage and runtime settings before changing `warn` to `block`.
 
+A user-only installation observes the global instruction baseline. It cannot attest
+to an undeclared session working directory, so its project coverage remains incomplete.
+Use a selected local working context to inspect the combined user/project chain.
+Certain global bytes can still establish a lower-bound excess.
+
 The proposed 24 KiB Codex budget leaves room under its documented default 32 KiB
 **project** instruction budget. Global instructions and project instructions do not
 necessarily share a native cap. The proposed 32 KiB Claude budget is a local policy,
@@ -71,6 +76,8 @@ assessment matches the observed content and date; Agentwheel cannot certify that
 external review was correct or that the system has remained unchanged since review.
 
 Enable receipt checks explicitly with `instructionHealth.quality.maxAgeDays: 30`.
+An existing imported receipt is checked automatically even without that setting,
+using the default 30-day age.
 Use the context identity and content hash reported by `doctor --json` when preparing
 the external assessment. Preview an import first; storing it is a separate explicit
 mutation:
@@ -154,5 +161,9 @@ Instruction-health evidence writes are supported by local and SSH transports.
 Local run-as transports can inspect evidence but cannot write the new namespaces;
 they fail explicitly before an import or PR dispatch. The existing confined private
 manifest/journal protocol is unchanged.
+Under `commit-after-verify`, doctor refuses remote or external target-state writes
+before mutation when they cannot be bound to the owning repository's revision.
+Same-repository local evidence remains supported. Read-only inspection and proposals
+remain available; this feature does not create a distributed revision binding.
 
 This proposal changes no installed configuration, runtime service, schedule or release.

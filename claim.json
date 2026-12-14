@@ -1,11 +1,11 @@
 {
-  "changed_refs": [
-    "refs/heads/pr/instruction-health"
-  ],
-  "claimed_at": "2026-12-14T10:45:04+00:00",
+  "changed_refs": [],
+  "claimed_at": "2026-12-14T10:56:33+00:00",
+  "closed": true,
   "coordination_id": "default",
-  "operation_token": "35b301e1-f3df-493b-823f-9bd0a3f59948",
-  "publication_scope": "stack:instruction-health",
+  "operation_token": "25cdd71f-0680-4c19-aede-cde204c95d49",
+  "publication_scope": "close:instruction-health",
+  "reason": "absorbed",
   "source_ref": "refs/heads/pr/instruction-health",
   "syncwheel_version": "0.53.22"
 }

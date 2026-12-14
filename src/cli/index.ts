@@ -4643,7 +4643,8 @@ async function collectTargetStatus(target: RuntimeTarget, options: GraphCliOptio
     policy: config.schemaVersion === 4 ? config.instructionHealth?.runtimes[adapter.name] : undefined });
   const health: StatusHealth[] = [];
   if (instructionHealth.budget.blocking) health.push("FAIL");
-  else if (instructionHealth.budget.exceeded || instructionHealth.coverage === "uncertain"
+  else if (instructionHealth.budget.exceeded
+    || (instructionHealth.budget.mode !== "off" && instructionHealth.coverage === "uncertain")
     || instructionHealth.diagnostics.findings.length || instructionHealth.quality?.warning) health.push("WARN");
   if ((!manifest && foreignObservations.length === 0) || !effectiveGraphLock) health.push("FAIL");
   if (pending.error) health.push("DEGRADED");

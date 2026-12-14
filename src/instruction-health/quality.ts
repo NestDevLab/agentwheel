@@ -70,11 +70,11 @@ export function evaluateInstructionQuality(
   if (!identityMatches(receipt, context)) {
     return { status: "wrong-target", warning: "Instruction quality receipt belongs to a different runtime context." };
   }
-  if (!context.complete) {
-    return { status: "incomplete", receipt, warning: "Instruction coverage is incomplete; the quality receipt cannot attest to the full context." };
-  }
   if (receipt.contentHash !== context.contentHash) {
     return { status: "changed", receipt, warning: "Instruction content changed after the external quality assessment." };
+  }
+  if (!context.complete) {
+    return { status: "incomplete", receipt, warning: "Instruction coverage is incomplete; the quality receipt cannot attest to the full context." };
   }
   if (now.getTime() - assessedAt >= maxAgeDays * 86_400_000) {
     return { status: "stale", receipt, warning: `Instruction quality receipt is at least ${maxAgeDays} days old.` };
@@ -114,7 +114,7 @@ export async function storeInstructionQuality(
   now = new Date(),
 ): Promise<{ path: string; report: InstructionQualityReport }> {
   const report = evaluateInstructionQuality(input, context, maxAgeDays, now);
-  if (!report.receipt || ["invalid", "wrong-target", "incomplete", "changed"].includes(report.status)) {
+  if (!report.receipt || ["invalid", "wrong-target", "changed"].includes(report.status)) {
     throw new Error(report.warning ?? "Instruction quality receipt cannot be stored.");
   }
   const path = instructionQualityReceiptPath(stateRoot, context);

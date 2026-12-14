@@ -66,4 +66,15 @@ describe("external instruction quality receipts", () => {
     expect(writeJsonAtomic).toHaveBeenCalledWith(stored.path, receipt);
     expect(stored.report.status).toBe("current");
   });
+
+  it("retains matching evidence for incomplete coverage without treating it as current approval", async () => {
+    const writeJsonAtomic = vi.fn().mockResolvedValue(undefined);
+    const transport = { writeJsonAtomic } as unknown as TargetTransport;
+    const incomplete = { ...context, complete: false };
+    const stored = await storeInstructionQuality(transport, "/state", incomplete, receipt, 30, now);
+    expect(stored.report.status).toBe("incomplete");
+    expect(writeJsonAtomic).toHaveBeenCalledOnce();
+    await expect(storeInstructionQuality(transport, "/state", incomplete, { ...receipt, contentHash: "c".repeat(64) }, 30, now)).rejects.toThrow();
+    expect(writeJsonAtomic).toHaveBeenCalledOnce();
+  });
 });

@@ -55,6 +55,38 @@ Use a 30-day assessment age initially. A current receipt means that its declared
 assessment matches the observed content and date; Agentwheel cannot certify that an
 external review was correct or that the system has remained unchanged since review.
 
+Enable receipt checks explicitly with `instructionHealth.quality.maxAgeDays: 30`.
+Use the context identity and content hash reported by `doctor --json` when preparing
+the external assessment. Preview an import first; storing it is a separate explicit
+mutation:
+
+```sh
+agentwheel doctor --adapter codex --local --json
+agentwheel doctor --adapter codex --local --quality-receipt assessment.json
+agentwheel doctor --adapter codex --local --quality-receipt assessment.json --apply --reason "Record external instruction assessment"
+```
+
+The assessment JSON uses this schema (replace the digest placeholders with the
+reported identity and hash, and supply the actual review date):
+
+```json
+{
+  "schemaVersion": 1,
+  "adapter": "codex",
+  "installationType": "local",
+  "targetFingerprint": "<64-character target fingerprint>",
+  "contentHash": "<64-character content hash>",
+  "reviewer": "External reviewer",
+  "assessedAt": "2026-01-30T12:00:00Z",
+  "verdict": "pass",
+  "compactness": "pass",
+  "systemAccuracy": "pass"
+}
+```
+
+Use `needs-work` for any negative verdict. Matching evidence for incomplete coverage
+can be retained, but it remains an incomplete warning rather than a current approval.
+
 ## Source remediation contract
 
 Remediation modes are `warn`, `propose` and `automatic`. A source defaults to
@@ -66,6 +98,18 @@ The initial deterministic allowlist contains `normalize-crlf`: replace CRLF line
 endings with LF, with an exact before-content hash. This does not summarize, remove
 instructions or choose which repeated policy to keep. Such semantic edits remain
 proposals for a person or external agent to review.
+
+Configure `instructionHealth.remediation.mode` and explicitly map each eligible
+source with `id`, `repository`, `root`, repository-relative `path`, `expectedHash`,
+`authoredBy` and `transformation`. `authoredBy` defaults to `human`; use `machine`
+only for a source that is genuinely managed automatically. Replace the exact source
+hash whenever the approved source changes. Configure an executor with a `command`
+argv array and optional `timeoutMs`; a receipt never selects an executable.
+
+```sh
+agentwheel doctor --adapter codex --local --remediate
+agentwheel doctor --adapter codex --local --remediate --apply --reason "Open deterministic instruction source PR"
+```
 
 An automatic source PR executor receives a JSON request over standard input, through
 an explicit executable/argv configuration without a shell. It owns the governed source

@@ -121,6 +121,18 @@ only for a source that is genuinely managed automatically. Replace the exact sou
 hash whenever the approved source changes. Configure an executor with a `command`
 argv array and optional `timeoutMs`; a receipt never selects an executable.
 
+A source can declare authorship in its own YAML frontmatter:
+
+```yaml
+---
+authoredBy: human
+---
+```
+
+A human declaration in either the source or workspace wins. Unknown authorship
+remains proposal-only. Automatic eligibility requires an explicit machine-authored
+source, an exact matching hash and a verified owning source repository.
+
 ```sh
 agentwheel doctor --adapter codex --local --remediate
 agentwheel doctor --adapter codex --local --remediate --apply --reason "Open deterministic instruction source PR"
@@ -137,5 +149,10 @@ The durable journal must claim intent atomically across processes. On pending or
 unknown delivery, reconcile the original operation ID before any retry; do not make
 a second PR merely because a process timed out. Failure before dispatch is recorded
 separately. Read-only inspection never invokes the executor.
+
+Instruction-health evidence writes are supported by local and SSH transports.
+Local run-as transports can inspect evidence but cannot write the new namespaces;
+they fail explicitly before an import or PR dispatch. The existing confined private
+manifest/journal protocol is unchanged.
 
 This proposal changes no installed configuration, runtime service, schedule or release.

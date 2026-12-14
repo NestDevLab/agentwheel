@@ -1,5 +1,7 @@
 {
-  "changed_refs": {},
+  "changed_refs": {
+    "refs/heads/pr/instruction-health-release-0-27-0": "e9f762b913980922161c75c668d602f69744f45f"
+  },
   "claims": {
     "refs/heads/branch/agentwheel-resolver-selection-refresh": "fd270efc931e8f3a41088e0642c7ad3a7b38ad31",
     "refs/heads/fix/catalogue-worker-cpu": "0fbd4f0edaebf2c72e7df537e4debe8e0ccd6b3b",
@@ -19,6 +21,7 @@
     "refs/heads/pr/handoff-from-fleet": "0c8f05645c0bc508f3fb3af6cccd1067b89528ca",
     "refs/heads/pr/instruction-health": "3fefb907c2a44639637451eaacd5d8beaff94112",
     "refs/heads/pr/instruction-health-followup": "855801529e6c19bd00be4a0ce12f79925add379a",
+    "refs/heads/pr/instruction-health-release-0-27-0": "75fc67fb25d57575255e8b044cb12660232a6d8f",
     "refs/heads/pr/invariant-test-baseline": "ff31e309a2b4d7c5b1b9df77911026ac9f0d8b61",
     "refs/heads/pr/journal-compatibility": "c7ad9c2378ac2e08b2d2cecc2e65a75e81b7eda2",
     "refs/heads/pr/json-contribution-retirement": "0f44b0c1648e2985f1a534cba972468712088b96",
@@ -78,7 +81,7 @@
     "refs/heads/syncwheel/draft/stable-legacy-state-recovery": "0e5e5ff28ff1e042e0d321d848abb7f7d11b2437"
   },
   "coordination_id": "default",
-  "created_at": "2026-12-14T11:45:07+00:00",
+  "created_at": "2026-12-14T12:58:16+00:00",
   "installation_id": "e83434d1-e09b-4dd1-8bdf-a5f7970573c6",
   "managed_refs": {
     "refs/heads/branch/agentwheel-resolver-selection-refresh": "4f526d30c8dd48349aaca007014b10080c21493c",
@@ -111,6 +114,7 @@
     "refs/heads/pr/handoff-from-fleet": "fb185ac82fa4c0e293afc0ee77306b500988ddf7",
     "refs/heads/pr/instruction-health": "466492d65150fe920f926eb80c43b8f87222b36a",
     "refs/heads/pr/instruction-health-followup": "2dedf97a345ccb6c7e49b44fd3516886659e475e",
+    "refs/heads/pr/instruction-health-release-0-27-0": "e9f762b913980922161c75c668d602f69744f45f",
     "refs/heads/pr/invariant-test-baseline": "71101a9b4f92ffad1ee817fe50842506dba202e1",
     "refs/heads/pr/journal-compatibility": "3687f20ac5f3298e185c6206202976f4c4d7c377",
     "refs/heads/pr/json-contribution-retirement": "ced8552793a0ebb740589ea5bc3b21520138223f",
@@ -226,7 +230,8 @@
         "json-contribution-retirement",
         "openclaw-key-ownership-rehome",
         "session-lifecycle-owner-retirement",
-        "agentwheel-release-0-26-0"
+        "agentwheel-release-0-26-0",
+        "instruction-health-release-0-27-0"
       ],
       "strategy": "cherry-pick"
     },
@@ -425,16 +430,30 @@
         "id": "agentwheel-release-0-26-0",
         "integration_branch": "main-integration",
         "target_branch": "main"
+      },
+      {
+        "base": {
+          "kind": "remote-ref",
+          "ref": "refs/heads/main",
+          "role": "canonical"
+        },
+        "branch": "pr/instruction-health-release-0-27-0",
+        "commits": [
+          "e9f762b913980922161c75c668d602f69744f45f"
+        ],
+        "id": "instruction-health-release-0-27-0",
+        "integration_branch": "main-integration",
+        "target_branch": "main"
       }
     ],
     "version": 2
   },
   "manifest_digest": "e759efab3dc654bd21c2556fd3ef08f67a42eda337137f7300e652bbdc5bf91f",
-  "operation_token": "6acd6c10-adf2-4c38-b576-e6e08f1b42c5",
-  "parent_state": "e94345fcee878cc154bde91d65e8930d692b2c1c",
+  "operation_token": "5d618107-4e3d-4aa4-9aef-f3207cdd802c",
+  "parent_state": "2655dfa9f8c9c53e25219c0825777d827f6ff72a",
   "projection_status": "partial",
-  "publication_id": "47fbaf1a-22de-405e-a179-8103bbeccb58",
-  "publication_scope": "close:instruction-health-followup",
+  "publication_id": "6a604977-4d39-40fc-82d4-df4bb9a9fa26",
+  "publication_scope": "stack:instruction-health-release-0-27-0",
   "schema_version": 5,
   "syncwheel_version": "0.53.22",
   "tombstones": [

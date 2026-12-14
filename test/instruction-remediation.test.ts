@@ -1,0 +1,86 @@
+import { createHash } from "node:crypto";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import {
+  executeInstructionRemediation, instructionRemediationPolicySchema, proposeInstructionRemediation,
+  type InstructionRemediationJournal, type InstructionRemediationRecord,
+} from "../src/instruction-health/remediation.js";
+
+const digest = (text: string) => createHash("sha256").update(text).digest("hex");
+async function fixture(authoredBy: "human" | "machine" = "machine") {
+  const root = await mkdtemp(join(tmpdir(), "instruction-remediation-"));
+  await writeFile(join(root, "instructions.md"), "# Instructions\r\nText.\r\n");
+  const policy = instructionRemediationPolicySchema.parse({ mode: "automatic", sources: [{
+    id: "root", repository: "example/instructions", root, path: "instructions.md", authoredBy,
+    expectedHash: digest("# Instructions\r\nText.\r\n"), transformation: "normalize-crlf",
+  }], executor: { command: [process.execPath, "executor.mjs"] } });
+  const records = new Map<string, InstructionRemediationRecord>();
+  const journal: InstructionRemediationJournal = {
+    read: async key => records.get(key), write: async (key, value) => { records.set(key, value); },
+  };
+  return { root, policy, source: policy.sources[0]!, journal, records };
+}
+
+describe("source-only instruction remediation", () => {
+  it("keeps human-authored sources proposal-only even in automatic mode", async () => {
+    const f = await fixture("human");
+    expect((await proposeInstructionRemediation(f.policy, f.source)).disposition).toBe("proposal");
+    await expect(executeInstructionRemediation(f.policy, f.source, f.journal)).rejects.toThrow("proposal-only");
+    expect(f.records.size).toBe(0);
+    expect(await readFile(join(f.root, f.source.path), "utf8")).toContain("\r\n");
+  });
+
+  it("requires declared source identity and rechecks the exact source hash", async () => {
+    const f = await fixture();
+    await expect(proposeInstructionRemediation(f.policy, { ...f.source, path: "other.md" })).rejects.toThrow("not declared");
+    await writeFile(join(f.root, f.source.path), "new content");
+    await expect(proposeInstructionRemediation(f.policy, f.source)).rejects.toThrow("changed");
+  });
+
+  it("honors warn/propose modes and shows a missing executor as proposal-only", async () => {
+    const f = await fixture();
+    expect((await proposeInstructionRemediation({ ...f.policy, mode: "warn" }, f.source)).disposition).toBe("warning");
+    expect((await proposeInstructionRemediation({ ...f.policy, mode: "propose" }, f.source)).disposition).toBe("proposal");
+    expect((await proposeInstructionRemediation({ ...f.policy, executor: undefined }, f.source)).disposition).toBe("proposal");
+  });
+
+  it("invokes a real PR executor without a shell and persists its correlated result", async () => {
+    const f = await fixture();
+    await writeFile(join(f.root, "executor.mjs"), `
+      let text = ''; for await (const chunk of process.stdin) text += chunk;
+      const request = JSON.parse(text), p = request.proposal;
+      if (process.argv[2] !== '$(touch SHOULD_NOT_EXIST);literal') process.exit(2);
+      process.stdout.write(JSON.stringify({ schemaVersion: 1, operationId: request.operationId,
+        repository: p.repository, sourceId: p.sourceId, path: p.path,
+        beforeHash: p.beforeHash, afterHash: p.afterHash, transformation: p.transformation,
+        revision: 'a'.repeat(40), pullRequestUrl: 'https://example.com/example/instructions/pull/1' }));
+    `);
+    f.policy.executor!.command.push("$(touch SHOULD_NOT_EXIST);literal");
+    const result = await executeInstructionRemediation(f.policy, f.source, f.journal);
+    expect(result.status).toBe("pr-created");
+    expect(result.result?.afterHash).toBe(digest("# Instructions\nText.\n"));
+    expect(await readFile(join(f.root, f.source.path), "utf8")).toContain("\r\n");
+    await expect(readFile(join(f.root, "SHOULD_NOT_EXIST"))).rejects.toThrow();
+    expect(await executeInstructionRemediation(f.policy, f.source, f.journal)).toEqual(result);
+  });
+
+  it("does not retry unknown delivery after a timeout or malformed response", async () => {
+    for (const script of ["setTimeout(() => {}, 10000)", "process.stdout.write('{}')"]) {
+      const f = await fixture();
+      await writeFile(join(f.root, "executor.mjs"), script);
+      f.policy.executor!.timeoutMs = 100;
+      const result = await executeInstructionRemediation(f.policy, f.source, f.journal);
+      expect(result.status).toBe("delivery-unknown");
+      expect(await executeInstructionRemediation(f.policy, f.source, f.journal)).toEqual(result);
+      expect(f.records.size).toBe(1);
+    }
+  });
+
+  it("rejects source paths outside their explicit root", async () => {
+    const f = await fixture();
+    const source = { ...f.source, path: "../outside.md" };
+    await expect(proposeInstructionRemediation({ ...f.policy, sources: [source] }, source)).rejects.toThrow();
+  });
+});

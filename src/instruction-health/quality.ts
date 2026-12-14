@@ -92,6 +92,8 @@ export async function readInstructionQuality(
   maxAgeDays = 30,
   now = new Date(),
 ): Promise<InstructionQualityReport> {
+  // Configuration failures are caller errors, not corrupt storage.
+  evaluateInstructionQuality(undefined, context, maxAgeDays, now);
   const path = instructionQualityReceiptPath(stateRoot, context);
   try {
     if (!await transport.pathExists(path)) return evaluateInstructionQuality(undefined, context, maxAgeDays, now);

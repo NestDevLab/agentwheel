@@ -24,8 +24,9 @@ or implicit repository publication. Existing workspaces remain non-blocking.
    journals, and revalidate the observed inputs before mutation.
 2. Deterministic diagnostics: exact duplicate blocks across sources, resolvable local
    references, explicitly named skills and documented runtime read limits. Distinguish
-   unknown/conditional inputs from verified missing inputs. No network link checks
-   or heuristic model verdict may block. Native mapping assumptions need documentation
+   unknown/conditional inputs from verified missing inputs. Optional bounded HEAD
+   probes use an explicit workspace host allowlist and never follow redirects.
+   Link checks and heuristic model verdicts never block. Native mapping assumptions need documentation
    and tests, including nonstandard adapters and target transports.
 3. External quality and remediation: accept a validated external-agent receipt bound
    to runtime, complete content hash, reviewer, timestamp and verdict. Expiry is locally

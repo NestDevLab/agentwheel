@@ -42,6 +42,21 @@ Native behavior references:
 - [Codex instruction discovery and configured project budget](https://learn.chatgpt.com/docs/agent-configuration/agents-md)
 - [Claude instruction files, imports and conditional rules](https://code.claude.com/docs/en/memory)
 
+## Deterministic diagnostics
+
+Diagnostics warn about exact repeated paragraphs across sources, broken local file
+references, explicitly named unavailable skills and known native read-limit excess.
+Examples inside code, ambiguous dollar expressions, incomplete skill inventories and
+unreadable paths are not proof that a resource is missing.
+
+Remote links are unchecked by default. To enable bounded checks, configure
+`instructionHealth.diagnostics.remoteLinks` with an `allowedHosts` array of exact
+hosts (including a port when needed), optional `timeoutMs` (default 3000, maximum
+10000) and `maxRequests` (default 20, maximum 100). Agentwheel sends credential-free
+HEAD requests only to those hosts and does not follow redirects. Only 404/410 prove a
+missing link; authentication failures, redirects, unsupported HEAD and network errors
+remain unchecked. Request limits and other exclusions stay visible in the report.
+
 ## External quality assessments
 
 An external agent assesses compactness and correspondence with the actual system.

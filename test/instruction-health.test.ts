@@ -206,7 +206,8 @@ describe("instruction health", () => {
     const captured: string[] = [];
     const report = await measureInstructionHealth({ adapter: codexAdapter, installationType: "local", targetRoot: f.project, transport: f.transport, onText: (input) => captured.push(input.id) });
     expect(report.diagnostics.findings.filter((finding) => finding.code === "duplicate-text")).toHaveLength(1);
-    expect(report.diagnostics.findings.filter((finding) => finding.code === "missing-reference")).toHaveLength(1);
+    expect(report.diagnostics.findings.filter((finding) => finding.code === "missing-reference")).toHaveLength(0);
+    expect(report.diagnostics.unchecked).toContain("Relative references without an authoritative base are unchecked.");
     expect(report.diagnostics.findings.filter((finding) => finding.code === "missing-skill").map((finding) => finding.detail)).toEqual([expect.stringContaining("absent-skill")]);
     expect(captured.some((id) => id.endsWith("fragments/first"))).toBe(true);
     expect(report.sources.every((source) => source.path === join(f.project, "AGENTS.md"))).toBe(true);
@@ -276,6 +277,36 @@ describe("instruction health", () => {
     const result = await createSourcePlan({ source, targetRoot: f.project, workspaceRoot: f.project, adapter: codexAdapter, transport: f.transport, installationType: "local" });
     try { expect(result.plan.instructionHealth?.quality).toMatchObject({ status: "incomplete" }); }
     finally { await rm(result.bundle.root, { recursive: true, force: true }); }
+  });
+
+  it("supports distinct opt-in warning and blocking limits without changing legacy maxBytes", async () => {
+    const f = await fixture(); const target = join(f.project, "AGENTS.md");
+    const policy = { mode: "block" as const, warningBytes: 18432, blockingBytes: 24576 };
+    for (const [bytes, exceeded, blocking] of [[18432, false, false], [18433, true, false], [24576, true, false], [24577, true, true]] as const) {
+      await writeFile(target, "x".repeat(bytes));
+      const report = await measureInstructionHealth({ adapter: codexAdapter, installationType: "local", targetRoot: f.project, transport: f.transport, policy });
+      expect(report.budget).toMatchObject({ warningBytes: 18432, blockingBytes: 24576, exceeded, blocking });
+    }
+    const legacy = await measureInstructionHealth({ adapter: codexAdapter, installationType: "local", targetRoot: f.project, transport: f.transport, policy: { mode: "block", maxBytes: 24576 } });
+    expect(legacy.budget).toMatchObject({ maxBytes: 24576, warningBytes: 24576, blockingBytes: 24576, blocking: true });
+    for (const mode of ["warn", "off"] as const) {
+      const report = await measureInstructionHealth({ adapter: codexAdapter, installationType: "local", targetRoot: f.project, transport: f.transport, policy: { ...policy, mode } });
+      expect(report.budget).toMatchObject({ exceeded: mode === "warn", blocking: false });
+    }
+    const plan = await createCombinedInstallPlan([], codexAdapter, f.project, undefined, f.transport, { installationType: "local", instructionBudget: policy });
+    await expect(applyCombinedInstallPlan(plan, { transport: f.transport })).rejects.toThrow("24577 > 24576");
+    expect(await readdir(f.project)).toEqual(["AGENTS.md"]);
+    await writeFile(target, "x".repeat(20000));
+    for (const mixed of [{ mode: "block" as const, maxBytes: 24576, warningBytes: 18432 }, { mode: "block" as const, maxBytes: 18432, blockingBytes: 24576 }]) {
+      const report = await measureInstructionHealth({ adapter: codexAdapter, installationType: "local", targetRoot: f.project, transport: f.transport, policy: mixed });
+      expect(report.budget).toMatchObject({ warningBytes: 18432, blockingBytes: 24576, exceeded: true, blocking: false });
+    }
+    const parse = (budget: unknown) => workspaceConfigSchema.safeParse({ schemaVersion: 4, instructionHealth: { runtimes: { codex: budget } } }).success;
+    expect(parse(policy)).toBe(true); expect(parse({ mode: "off" })).toBe(true);
+    expect(parse({ mode: "block", warningBytes: 18432 })).toBe(false);
+    expect(parse({ mode: "warn", blockingBytes: 24576 })).toBe(false);
+    expect(parse({ mode: "block", warningBytes: 24577, blockingBytes: 24576 })).toBe(false);
+    expect(parse({ mode: "warn", warningBytes: 18432 })).toBe(true);
   });
 
 });

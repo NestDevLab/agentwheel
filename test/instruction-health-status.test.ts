@@ -49,7 +49,7 @@ describe("instruction health status opt-in", () => {
 
   it("retains diagnostic warnings while the budget is off", async () => {
     const fixture = await installedUserSkills("off"); await mkdir(join(fixture.home, ".codex"), { mode: 0o700 });
-    await writeFile(join(fixture.home, ".codex/AGENTS.md"), "Read [the guide](./absent-guide.md).\n");
+    await writeFile(join(fixture.home, ".codex/AGENTS.md"), `Read [the guide](${join(fixture.home, ".codex/absent-guide.md")}).\n`);
     const target = await fixture.status(); expectHealthyInstalledTarget(target);
     expect(target.instructionHealth.diagnostics.findings).toEqual(expect.arrayContaining([expect.objectContaining({ code: "missing-reference" })]));
     expect(target.health).toBe("WARN");

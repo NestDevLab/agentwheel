@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { dirname, isAbsolute, resolve } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 
 export const remoteLinkPolicySchema = z.object({
   allowedHosts: z.array(z.string().trim().min(1).max(255).refine(host =>
@@ -14,6 +14,8 @@ export interface InstructionTextInput {
   path: string;
   content: string;
   certain?: boolean;
+  /** Explicit authoritative base; an installed file path alone does not establish one. */
+  referenceBase?: string;
 }
 export interface InstructionFinding {
   code: "duplicate-text" | "missing-reference" | "missing-remote-link" | "invalid-reference" | "missing-skill" | "runtime-read-limit";
@@ -92,6 +94,12 @@ export async function inspectInstructionDiagnostics(options: InstructionDiagnost
       if (!/\s/u.test(match[1]!)) references.add(match[1]!);
     }
     for (const raw of references) {
+      if (/^\/[a-z][\w:-]*$/iu.test(raw)) {
+        unchecked.add("Slash command mentions are not filesystem references."); continue;
+      }
+      if (isTemplateReference(raw)) {
+        unchecked.add("Template and placeholder references are unchecked."); continue;
+      }
       if (raw.startsWith("#")) { unchecked.add("In-document anchors are not validated."); continue; }
       if (/^[a-z][a-z\d+.-]*:/iu.test(raw) || raw.startsWith("//")) {
         const probe = await probeRemote(raw);
@@ -104,13 +112,18 @@ export async function inspectInstructionDiagnostics(options: InstructionDiagnost
       try {
         const target = decodeURIComponent(raw.split(/[?#]/u, 1)[0]!);
         if (!target) continue;
+        if (/^\/[a-z][\w:-]*$/iu.test(target)) { unchecked.add("Slash command mentions are not filesystem references."); continue; }
+        if (isTemplateReference(target)) { unchecked.add("Template and placeholder references are unchecked."); continue; }
+        if (!isAbsolute(target) && !target.startsWith("~/") && (!input.referenceBase || !isAbsolute(input.referenceBase))) {
+          unchecked.add("Relative references without an authoritative base are unchecked."); continue;
+        }
         if (target.startsWith("~/") && !options.homeRoot) {
           unchecked.add(`Unknown target home for ${raw}.`); continue;
         }
         path = target.startsWith("~/") ? resolve(options.homeRoot!, target.slice(2))
-          : isAbsolute(target) ? target : resolve(dirname(input.path), target);
+          : isAbsolute(target) ? target : resolve(input.referenceBase!, target);
       } catch {
-        findings.push({ code: "invalid-reference", severity: "warning", sources: [input.id], detail: `Invalid local reference: ${raw}`, certain: true });
+        findings.push({ code: "invalid-reference", severity: "warning", sources: [input.id], detail: `Invalid local reference: ${raw}`, certain: input.certain !== false });
         continue;
       }
       if (!paths.has(path)) {
@@ -157,3 +170,7 @@ export const instructionDiagnosticsSchema: z.ZodType<InstructionDiagnostics> = z
     severity: z.literal("warning"), sources: z.array(z.string()), detail: z.string(), certain: z.boolean(),
   })), unchecked: z.array(z.string()),
 });
+
+function isTemplateReference(value: string): boolean {
+  return /<[^>]+>|\$\{[^}]+\}|\$[a-z_][\w]*|\{[^}]+\}|[*]/iu.test(value);
+}

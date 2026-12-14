@@ -19,27 +19,37 @@ workspace schema v4. A recommended starting proposal is:
 {
   "instructionHealth": {
     "runtimes": {
-      "codex": { "mode": "warn", "maxBytes": 24576 },
-      "claude": { "mode": "warn", "maxBytes": 32768 }
-    }
+      "codex": { "mode": "block", "warningBytes": 18432, "blockingBytes": 24576 },
+      "claude": { "mode": "block", "warningBytes": 18432, "blockingBytes": 24576 }
+    },
+    "quality": { "maxAgeDays": 30 }
   }
 }
 ```
 
-This is a workspace configuration fragment, not a complete workspace. `off` disables
-budget enforcement, `warn` reports excess, and `block` refuses a certain excess before
-installation writes. An incomplete observation cannot establish an estimated excess;
+This is an opt-in proposal, not an installed configuration or a complete workspace.
+For both runtimes, warn above 18 KiB and block above 24 KiB. A target size around
+15 KiB leaves 3 KiB before the first warning. `off` disables budget enforcement,
+`warn` only reports excess, and `block` also refuses a certain blocking-threshold
+excess before installation writes. An incomplete observation cannot establish an estimated excess;
 its certain lower bound can still prove that a budget has already been exceeded.
-Review coverage and runtime settings before changing `warn` to `block`.
+Review coverage and runtime settings before adopting `block`. Upgrades do not add
+this proposal to existing workspaces. To introduce warnings first, set `mode` to
+`warn` while retaining the two thresholds.
+
+Existing `maxBytes` configurations keep their behavior: it supplies both thresholds
+unless the corresponding `warningBytes` or `blockingBytes` overrides it. The effective
+warning threshold cannot exceed the blocking threshold. `block` requires a blocking
+threshold; `warn` requires a warning threshold. Thresholds are positive integer bytes.
 
 A user-only installation observes the global instruction baseline. It cannot attest
 to an undeclared session working directory, so its project coverage remains incomplete.
 Use a selected local working context to inspect the combined user/project chain.
 Certain global bytes can still establish a lower-bound excess.
 
-The proposed 24 KiB Codex budget leaves room under its documented default 32 KiB
+The proposed 24 KiB blocking threshold leaves room under Codex's documented default 32 KiB
 **project** instruction budget. Global instructions and project instructions do not
-necessarily share a native cap. The proposed 32 KiB Claude budget is a local policy,
+necessarily share a native cap. The proposed Claude thresholds are local policy,
 not an asserted native read limit. Budgets measure instruction bytes, not model tokens.
 
 Native behavior references:
@@ -52,7 +62,22 @@ Native behavior references:
 Diagnostics warn about exact repeated paragraphs across sources, broken local file
 references, explicitly named unavailable skills and known native read-limit excess.
 Examples inside code, ambiguous dollar expressions, incomplete skill inventories and
-unreadable paths are not proof that a resource is missing.
+unreadable paths are not proof that a resource is missing. Slash commands such as
+`/goal` and `/review` and placeholder paths such as `roles/<name>/AGENTS.md` are
+excluded. Relative references without an authoritative resolution base are unchecked;
+an installed file's directory or another root mentioned in prose does not establish
+the original author's intended base.
+
+Doctor keeps instruction observation separate from installation-state validation.
+If legacy state cannot be validated, read-only doctor still reports observable bytes,
+marks the evidence incomplete and includes the state diagnostic. It does not repair
+locks or manifests. Evidence imports and remediation still require valid state.
+For managed installations, select the governing fleet and named agent, for example
+`doctor --fleet example-fleet --agent example-codex --json`; `--user` selects the
+separate user workspace. Mixed graph-lock digests in legacy manifest contributions
+require a separately reviewed state reconciliation, with source/runtime hash checks
+and an existing recovery procedure. Do not replace digest fields merely to silence
+the warning. Instruction counts alone do not prove installation integrity.
 
 Remote links are unchecked by default. To enable bounded checks, configure
 `instructionHealth.diagnostics.remoteLinks` with an `allowedHosts` array of exact
@@ -65,6 +90,9 @@ remain unchecked. Request limits and other exclusions stay visible in the report
 ## External quality assessments
 
 An external agent assesses compactness and correspondence with the actual system.
+Follow the [external reviewer procedure](instruction-quality-review.md), including
+the inactive monthly and content-change scheduling proposal, evidence checklist,
+hash recheck and receipt readback.
 Agentwheel performs no model calls. Assessment evidence contains the exact runtime,
 installation type, target fingerprint, complete-context content hash, reviewer, date,
 overall verdict, compactness verdict and system-accuracy verdict. It cannot contain

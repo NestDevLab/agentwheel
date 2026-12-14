@@ -209,12 +209,28 @@ export const workspaceAgentSchema = z.object({
   }
 });
 
+export function instructionBudgetLimits(policy: { maxBytes?: number; warningBytes?: number; blockingBytes?: number } | undefined) {
+  return {
+    warningBytes: policy?.warningBytes ?? policy?.maxBytes,
+    blockingBytes: policy?.blockingBytes ?? policy?.maxBytes,
+  };
+}
+
 export const instructionBudgetSchema = z.object({
   mode: z.enum(["off", "warn", "block"]).default("warn"),
   maxBytes: z.number().int().positive().optional(),
+  warningBytes: z.number().int().positive().optional(),
+  blockingBytes: z.number().int().positive().optional(),
 }).strict().superRefine((policy, ctx) => {
-  if (policy.mode !== "off" && policy.maxBytes === undefined) {
-    ctx.addIssue({ code: "custom", path: ["maxBytes"], message: "Active instruction budgets require maxBytes." });
+  const limits = instructionBudgetLimits(policy);
+  if (policy.mode === "warn" && limits.warningBytes === undefined) {
+    ctx.addIssue({ code: "custom", path: ["warningBytes"], message: "Warn mode requires warningBytes or maxBytes." });
+  }
+  if (policy.mode === "block" && limits.blockingBytes === undefined) {
+    ctx.addIssue({ code: "custom", path: ["blockingBytes"], message: "Block mode requires blockingBytes or maxBytes." });
+  }
+  if (limits.warningBytes !== undefined && limits.blockingBytes !== undefined && limits.warningBytes > limits.blockingBytes) {
+    ctx.addIssue({ code: "custom", path: ["warningBytes"], message: "The warning threshold must not exceed the blocking threshold." });
   }
 });
 export const instructionHealthPolicySchema = z.object({

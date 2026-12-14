@@ -59,8 +59,27 @@ delivered revision; required CI and repository merge authority remain mandatory.
 
 ## Configuration proposal
 
-Start with warnings and a 30-day quality receipt age. Recommend a 24 KiB instruction
-budget for Codex where its configured project-document cap is 32 KiB, and 32 KiB for
-Claude as a local readability budget, not a claimed native hard cap. Confirm effective
-runtime settings before opting into blocking. Keep human-authored roots proposal-only.
+Recommend warning at 18 KiB and blocking at 24 KiB for both Codex and Claude,
+with a 30-day quality receipt age. These are local growth budgets, not claimed native
+read caps. Confirm effective runtime settings before opting into blocking. Keep
+human-authored roots proposal-only.
 This document proposes settings; it does not change any installed workspace.
+
+## Follow-up design
+
+Reference certainty requires a known resolution base as well as a readable input.
+Slash commands and template placeholders are not file references. Ambiguous relative
+references remain unchecked; prose naming another root cannot establish a trusted
+base automatically. Synthetic fixtures cover these cases without private inputs.
+
+Doctor must separate installation-state integrity from instruction-byte observation.
+When legacy state cannot be validated, preserve that diagnostic and report observable
+instruction bytes with incomplete evidence. Never repair state during inspection or
+relax installation validation. Named fleet agents select their owning configuration
+and adapter mapping; a user workspace is a separate scope.
+
+Add independent warning and blocking thresholds while preserving legacy maxBytes
+semantics and non-blocking upgrades. External agents perform semantic assessment via
+the existing receipt contract. A documented monthly/content-change dispatch proposal
+provides an owner, input identity, deduplication and completion evidence; it creates no
+scheduler or model call inside Agentwheel.

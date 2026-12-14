@@ -1,3 +1,6 @@
+import type { RemoteLinkPolicy } from "../instruction-health/diagnostics.js";
+import { measureInstructionHealth, type InstructionHealthReport } from "../instruction-health/index.js";
+import type { InstructionBudget } from "../model/workspace.js";
 import { assertJsonKeyOwnershipInventory, planJsonKeyChange, type JsonKeyClaim } from "./json-key-ownership.js";
 import { jsonFileHash } from "./json-key-ownership.js";
 import {
@@ -127,6 +130,8 @@ export interface InstallPlan {
   targetRoot: string;
   operations: InstallOperation[];
   hasBlockingChanges: boolean;
+  instructionHealth?: InstructionHealthReport;
+  instructionHealthContext?: { adapter: AdapterConfig; policy?: InstructionBudget; quality?: { maxAgeDays: number }; remoteLinks?: RemoteLinkPolicy; targetFingerprint?: string };
   baseRevision: string | null;
   runtimeStateRevision?: string;
   stateMigration?: InstallStateMigration;
@@ -142,6 +147,10 @@ export interface InstallPlan {
 }
 
 export interface CombinedInstallPlanOptions {
+  instructionBudget?: InstructionBudget;
+  instructionQuality?: { maxAgeDays: number };
+  instructionRemoteLinks?: RemoteLinkPolicy;
+  targetFingerprint?: string;
   baseRevision?: string | null;
   graphLockDigest?: string;
   workspaceOwner?: string;
@@ -599,13 +608,16 @@ async function createPlanFromOperations(
   if (options.runtimeStateRevision && runtimeStateRevision !== options.runtimeStateRevision) {
     throw new Error("Runtime manifest inventory changed during planning; replan needed.");
   }
+  const instructionHealth = await measureInstructionHealth({ adapter, installationType, targetRoot, transport, operations, policy: options.instructionBudget, quality: options.instructionQuality, remoteLinks: options.instructionRemoteLinks, targetFingerprint: options.targetFingerprint });
   return {
+    instructionHealth,
+    instructionHealthContext: { adapter, policy: options.instructionBudget, quality: options.instructionQuality, remoteLinks: options.instructionRemoteLinks, targetFingerprint: options.targetFingerprint },
     adapter: adapter.name,
     installationType: options.installationType ?? defaultInstallationType,
     stateKey: options.stateKey,
     targetRoot,
     operations,
-    hasBlockingChanges: operations.some((op) => op.action === "drift" || op.action === "conflict"),
+    hasBlockingChanges: instructionHealth.budget.blocking || operations.some((op) => op.action === "drift" || op.action === "conflict"),
     baseRevision: options.baseRevision ?? manifest?.revision ?? null,
     runtimeStateRevision,
     stateMigration: options.stateMigration,

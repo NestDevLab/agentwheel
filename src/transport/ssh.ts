@@ -1,3 +1,5 @@
+import { runProcess } from "../mutation/process.js";
+import { instructionStateProgram } from "./instruction-state.js";
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { basename, dirname } from "node:path";
@@ -21,6 +23,17 @@ export function createSshTransport(config: SshTransportConfig): TargetTransport 
   }
 
   return {
+    instructionHealthState: {
+      async write(root, namespace, key, value, expected) {
+        await runWithInput(`node -e ${quoteSh(instructionStateProgram)}`, JSON.stringify({ operation: "write", root, namespace, key, value, expected }));
+      },
+      async claim(root, namespace, key, value) {
+        const result = await runProcess("ssh", [...args, `node -e ${quoteSh(instructionStateProgram)}`], {
+          input: JSON.stringify({ operation: "claim", root, namespace, key, value }), includeFailureOutput: false,
+        });
+        return JSON.parse(result.stdout.toString("utf8"));
+      },
+    },
     kind: "ssh",
     description: `ssh://${endpoint}`,
     async pathExists(path) {

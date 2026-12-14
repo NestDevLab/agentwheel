@@ -1,3 +1,4 @@
+import { refreshInstructionHealth } from "../instruction-health/index.js";
 import { workspaceStorageRoot } from "../model/maintenance-storage.js";
 import { createHash } from "node:crypto";
 import { mkdir, readdir, rm } from "node:fs/promises";
@@ -170,6 +171,7 @@ export async function createSourcePlan(options: SourcePlanOptions): Promise<Sour
     fleetId: options.fleetId,
   });
   const manifest = await readInstallManifest(installRoot, options.adapter.name, transport, { installationType, stateKey });
+  const healthConfig = await readMergedWorkspaceConfig(workspaceRoot);
   const plan = await createInstallPlan(bundle, options.adapter, options.targetRoot, manifest, transport, {
     workspaceOwner: workspaceOwnerForRoot(workspaceRoot, options.fleetId),
     installationType,
@@ -178,6 +180,10 @@ export async function createSourcePlan(options: SourcePlanOptions): Promise<Sour
     forceConflict: options.forceConflict,
     replaceConflict: options.replaceConflict,
     warn: options.warn,
+    targetFingerprint,
+    instructionQuality: healthConfig.schemaVersion === 4 ? healthConfig.instructionHealth?.quality : undefined,
+    instructionRemoteLinks: healthConfig.schemaVersion === 4 ? healthConfig.instructionHealth?.diagnostics?.remoteLinks : undefined,
+    instructionBudget: healthConfig.schemaVersion === 4 ? healthConfig.instructionHealth?.runtimes[options.adapter.name] : undefined,
     suppressAdapterTargetWarnings: true,
   });
   return { plan, bundle, resolvedSource, registryEntryName: resolvedInput.registryEntry?.name };
@@ -391,6 +397,10 @@ async function resolveGraphSources<T>(
           },
         )
       : await createCombinedInstallPlan(desiredArtifacts, options.adapter, options.targetRoot, manifest, transport, {
+          targetFingerprint,
+          instructionRemoteLinks: workspaceConfig.schemaVersion === 4 ? workspaceConfig.instructionHealth?.diagnostics?.remoteLinks : undefined,
+          instructionQuality: workspaceConfig.schemaVersion === 4 ? workspaceConfig.instructionHealth?.quality : undefined,
+          instructionBudget: workspaceConfig.schemaVersion === 4 ? workspaceConfig.instructionHealth?.runtimes[options.adapter.name] : undefined,
           baseRevision: manifest?.revision ?? null,
           graphLockDigest,
           workspaceOwner,
@@ -437,6 +447,7 @@ async function resolveGraphSources<T>(
         plannedOperations: plan.operations,
       });
       plan.hasBlockingChanges = plan.operations.some((operation) => operation.action === "drift" || operation.action === "conflict");
+      await refreshInstructionHealth(plan, transport);
     }
 
     return {
@@ -483,6 +494,7 @@ export async function assertNoForeignWorkspaceStateForPlan(
     plannedOperations: plan.operations,
   });
   plan.hasBlockingChanges = plan.operations.some((operation) => operation.action === "drift" || operation.action === "conflict");
+  await refreshInstructionHealth(plan, options.transport ?? localTransport);
 }
 
 export async function writeGraphSourceLock(result: GraphSourcePlanResult): Promise<void> {

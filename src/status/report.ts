@@ -1,3 +1,4 @@
+import { instructionHealthReportSchema } from "../instruction-health/index.js";
 import { z } from "zod";
 
 export const statusHealthSchema = z.enum([
@@ -38,6 +39,7 @@ export const statusArtifactSchema = z.object({
 });
 
 export const statusTargetSchema = z.object({
+  instructionHealth: instructionHealthReportSchema.optional(),
   adapter: z.string().min(1),
   installationType: z.string().min(1),
   targetRoot: z.string().min(1),

@@ -65,7 +65,7 @@ export const commandGovernance = {
   "mutation finalize": "receipt-recovery",
   "mutation recover": "receipt-recovery",
   "mutation recover-runtime": "receipt-recovery",
-  doctor: "read-only",
+  doctor: "governed-apply",
 } as const satisfies Record<string, CommandGovernanceMode>;
 
 export function commandGovernanceMode(path: string): CommandGovernanceMode {

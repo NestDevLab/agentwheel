@@ -1,3 +1,8 @@
+import { instructionQualityContext } from "../instruction-health/index.js";
+import { evaluateInstructionQuality, instructionQualityReceiptPath, storeInstructionQuality } from "../instruction-health/quality.js";
+import { proposeInstructionRemediation, executeInstructionRemediation } from "../instruction-health/remediation.js";
+import { assertInstructionSourceMapping, assertInstructionHealthStateAuditScope, instructionRemediationJournal, instructionRemediationIntentPath, readInstructionRemediationRecord } from "../instruction-health/actions.js";
+import { measureInstructionHealth, refreshInstructionHealth, formatInstructionHealth } from "../instruction-health/index.js";
 import { runProcess } from "../mutation/process.js";
 import { codexResolutionPath, reconcileCodexConcurrency, recoverCodexConcurrency } from "../adapters/codex-user-config.js";
 import { withCodexConfigRpc } from "../adapters/codex-native-rpc.js";
@@ -2062,6 +2067,9 @@ program
   .option("--allow-adapter-code", "allow loading local adapter code", false)
   .option("--skill <name>", "check a specific skill by name (repeatable or comma-separated)", collectSkillOption, [] as string[])
   .option("--source <source>", "source to use in suggested install commands")
+  .option("--quality-receipt <file>", "preview importing an external instruction assessment")
+  .option("--remediate", "preview configured source instruction remediations", false)
+  .option("--apply", "store quality evidence or dispatch eligible source PR remediations", false)
   .option("--json", "print machine-readable doctor report", false)
   .action(async (options) => {
     const normalizedOptions = normalizeRuntimeScopeOptions(options);
@@ -2926,7 +2934,9 @@ async function buildGraphPlansForTarget(
 ) {
   const bundleRoots: string[] = [];
   try {
-    return await collectGraphPlansForTarget(target, source, options, behavior, bundleRoots);
+    const results = await collectGraphPlansForTarget(target, source, options, behavior, bundleRoots);
+    for (const result of results) await refreshInstructionHealth(result.plan, transportForTarget(target));
+    return results;
   } catch (error) {
     await Promise.all(bundleRoots.map((root) => rm(root, { recursive: true, force: true })));
     throw error;
@@ -4416,7 +4426,7 @@ function installStateForTarget(
   adapter: AdapterConfig,
   options: { adapterConfig?: string; adapterModule?: string },
   installationType: string,
-): { installationType: string; stateKey: string; installRoot: string } {
+): { installationType: string; stateKey: string; installRoot: string; targetFingerprint: string } {
   const installRoot = installRootForAdapterInstallationType(adapter, target.targetRoot, installationType, installRootContextForTarget(target));
   const targetIdentity = resolveTargetStateIdentity({
     targetFingerprintParts: targetFingerprintParts(target, adapter, options, installationType),
@@ -4427,6 +4437,7 @@ function installStateForTarget(
   });
   return {
     installationType,
+    targetFingerprint: targetIdentity.targetFingerprint,
     stateKey: stateKeyFor(adapter.name, {
       installationType,
       stateKey: target.stateKey,
@@ -4454,6 +4465,7 @@ function targetIdentityContext(
 }
 
 interface ResolvedCliTargetState {
+  targetFingerprint: string;
   adapter: AdapterConfig;
   installationType: string;
   installRoot: string;
@@ -4507,6 +4519,7 @@ async function resolveCliTargetState(
     warn: options.warn,
   });
   return {
+    targetFingerprint: stable.targetFingerprint,
     adapter,
     installationType,
     installRoot: stable.installRoot,
@@ -4547,6 +4560,7 @@ async function printStatus(
 ): Promise<void> {
   const report = await collectTargetStatus(target, options);
   printTargetStatus(report);
+  if (report.instructionHealth?.budget.blocking) process.exitCode = 1;
 }
 
 async function collectTargetStatus(target: RuntimeTarget, options: GraphCliOptions): Promise<StatusTarget> {
@@ -4622,7 +4636,16 @@ async function collectTargetStatus(target: RuntimeTarget, options: GraphCliOptio
       installed,
     };
   });
+  const instructionHealth = await measureInstructionHealth({ adapter, installationType,
+    targetRoot: state.installRoot, transport: transportForTarget(target),
+    targetFingerprint: state.targetFingerprint, quality: config.schemaVersion === 4 ? config.instructionHealth?.quality : undefined,
+    remoteLinks: config.schemaVersion === 4 ? config.instructionHealth?.diagnostics?.remoteLinks : undefined,
+    policy: config.schemaVersion === 4 ? config.instructionHealth?.runtimes[adapter.name] : undefined });
   const health: StatusHealth[] = [];
+  if (instructionHealth.budget.blocking) health.push("FAIL");
+  else if (instructionHealth.budget.exceeded
+    || (instructionHealth.budget.mode !== "off" && instructionHealth.coverage === "uncertain")
+    || instructionHealth.diagnostics.findings.length || instructionHealth.quality?.warning) health.push("WARN");
   if ((!manifest && foreignObservations.length === 0) || !effectiveGraphLock) health.push("FAIL");
   if (pending.error) health.push("DEGRADED");
   if (pending.driftCount > 0 || pending.conflictCount > 0) health.push("FAIL");
@@ -4631,6 +4654,7 @@ async function collectTargetStatus(target: RuntimeTarget, options: GraphCliOptio
   else if (packages.some((pkg) => pkg.updateAvailableAllowed || pkg.updateAvailableOverall)) health.push("WARN");
 
   return {
+    instructionHealth,
     adapter: adapter.name,
     installationType,
     targetRoot: state.installRoot,
@@ -5027,6 +5051,7 @@ function printStatusReport(report: StatusReport): void {
 
 function printTargetStatus(target: StatusTarget): void {
   console.log(`Status for ${target.adapter}/${target.installationType} at ${target.targetRoot} (health: ${target.health})`);
+  if (target.instructionHealth) console.log(formatInstructionHealth(target.instructionHealth));
   console.log(target.manifestRevision
     ? `Install manifest: ${target.manifestEntryCount} entries, revision ${target.manifestRevision}`
     : "Install manifest: missing");
@@ -5115,7 +5140,7 @@ async function collectPendingInstallWork(target: RuntimeTarget, options: GraphCl
     results = await buildGraphPlansForTarget(
       target,
       undefined,
-      { ...options, dryRun: true, warn: options.warn ?? (() => undefined) },
+      { ...options, dryRun: true, suppressEmptyMessage: true, warn: options.warn ?? (() => undefined) },
       { mode: "install" },
     );
     const operations = results.flatMap((result) => result.plan.operations);
@@ -5149,28 +5174,26 @@ async function collectPendingInstallWork(target: RuntimeTarget, options: GraphCl
 
 async function printDoctor(
   target: RuntimeTarget,
-  options: RuntimeScopeOptions & { adapterConfig?: string; adapterModule?: string; allowAdapterCode?: boolean; skill?: string[]; source?: string; json?: boolean },
+  options: RuntimeScopeOptions & { adapterConfig?: string; adapterModule?: string; allowAdapterCode?: boolean; skill?: string[]; source?: string; json?: boolean; qualityReceipt?: string; remediate?: boolean; apply?: boolean },
 ): Promise<void> {
   const adapterOptions = adapterOptionsForTarget(target, options);
   const adapter = await resolveAdapterForTarget(target, adapterOptions);
-  const installationType = options.installationType ?? target.installationType ?? resolveInstallationTypeForArtifacts(adapter, ["skills"]);
+  const installationType = options.installationType ?? target.installationType ?? resolveInstallationTypeForArtifacts(adapter, adapter.targets.skills ? ["skills"] : ["instructions"]);
   const targetMapping = targetMappingForArtifact(adapter, "skills", installationType);
-  if (!targetMapping?.enabled) {
-    throw new Error(`Adapter ${adapter.name} does not support skills for installation type '${installationType}'.`);
-  }
   const state = await resolveCliTargetState(target, { ...options, installationType });
   const manifest = state.manifest;
+  const transport = transportForTarget(target);
   const requestedSkills = doctorSkillRequests(target, options);
   const skills = [];
-  for (const request of requestedSkills) {
-    const skillPath = join(state.installRoot, targetMapping.dest, request.name);
-    const exists = await pathExists(skillPath);
+  for (const request of targetMapping?.enabled ? requestedSkills : []) {
+    const skillPath = join(state.installRoot, targetMapping!.dest, request.name);
+    const exists = await transport.pathExists(skillPath);
     const manifestEntry = manifest?.entries.find((entry) => {
       if (entry.artifactType !== "skills") return false;
       const legacyInstallName = "installName" in entry && typeof entry.installName === "string" ? entry.installName : undefined;
       return entry.artifactName === request.name
         || legacyInstallName === request.name
-        || entry.path === join(targetMapping.dest, request.name);
+        || entry.path === join(targetMapping!.dest, request.name);
     });
     const status = manifestEntry ? "managed" : exists ? "present-unmanaged" : "missing";
     skills.push({
@@ -5190,7 +5213,55 @@ async function printDoctor(
     });
   }
 
+  const healthConfig = await readMergedWorkspaceConfig(target.workspaceRoot);
+  const instructionHealth = await measureInstructionHealth({ adapter, installationType,
+    targetRoot: state.installRoot, transport,
+    targetFingerprint: state.targetFingerprint, quality: healthConfig.schemaVersion === 4 ? healthConfig.instructionHealth?.quality : undefined,
+    remoteLinks: healthConfig.schemaVersion === 4 ? healthConfig.instructionHealth?.diagnostics?.remoteLinks : undefined,
+    policy: healthConfig.schemaVersion === 4 ? healthConfig.instructionHealth?.runtimes[adapter.name] : undefined });
+  const qualityContext = instructionQualityContext(instructionHealth, state.targetFingerprint);
+  const stateRoot = join(state.installRoot, ".agentwheel");
+  const policy = healthConfig.schemaVersion === 4 ? healthConfig.instructionHealth : undefined;
+  let importedQuality;
+  if (options.qualityReceipt) {
+    const input = JSON.parse(await readFile(resolve(options.qualityReceipt), "utf8"));
+    importedQuality = evaluateInstructionQuality(input, qualityContext, policy?.quality?.maxAgeDays ?? 30);
+    if (options.apply && !instructionHealth.budget.blocking) {
+      const stored = await storeInstructionQuality(transport, stateRoot, qualityContext, input, policy?.quality?.maxAgeDays ?? 30);
+      importedQuality = stored.report;
+      instructionHealth.quality = stored.report;
+    }
+  }
+  const remediations = [];
+  if (options.remediate) {
+    if (!policy?.remediation) remediations.push({ status: "pending", reason: "No source remediation policy is configured." });
+    else for (const source of policy.remediation.sources) {
+      try {
+        const installedPaths = [...instructionHealth.protectedPaths];
+        for (const type of ["instructions", "rules"] as const) {
+          const mapping = adapter.targets[type]?.[installationType];
+          if (mapping?.enabled) installedPaths.push(join(state.installRoot, mapping.dest));
+        }
+        await assertInstructionSourceMapping(source, installedPaths, transport);
+        const proposal = await proposeInstructionRemediation(policy.remediation, source);
+        if (options.apply && proposal.disposition === "automatic" && !instructionHealth.budget.blocking) {
+          if (transport.kind === "local-run-as" || !transport.instructionHealthState) remediations.push({ proposal, status: "pending", reason: "Target transport cannot persist private remediation intent; proposal only." });
+          else remediations.push(await executeInstructionRemediation(policy.remediation, source,
+            instructionRemediationJournal(transport, stateRoot, state.targetFingerprint),
+            { beforeDispatch: () => assertInstructionSourceMapping(source, installedPaths, transport) }));
+        } else remediations.push(await readInstructionRemediationRecord(transport, stateRoot, state.targetFingerprint, source, proposal) ?? { proposal, status: "proposed" });
+      } catch (error) {
+        remediations.push({ sourceId: source.id, status: "pending", reason: error instanceof Error ? error.message : String(error) });
+      }
+    }
+  }
   const report = {
+    instructionHealth,
+    qualityContext,
+    receiptTemplate: { schemaVersion: 1, adapter: qualityContext.adapter, installationType,
+      targetFingerprint: state.targetFingerprint, contentHash: instructionHealth.contentHash,
+      reviewer: "External reviewer", assessedAt: new Date().toISOString(), verdict: "pass", compactness: "pass", systemAccuracy: "pass" },
+    importedQuality, remediations,
     adapter: adapter.name,
     installationType,
     targetRoot: target.targetRoot,
@@ -5199,12 +5270,17 @@ async function printDoctor(
     skills,
   };
 
+  if (instructionHealth.budget.blocking) process.exitCode = 1;
+
   if (options.json) {
     console.log(JSON.stringify(report, null, 2));
     return;
   }
 
   console.log(`Doctor for ${adapter.name}/${installationType} at ${state.installRoot}`);
+  console.log(formatInstructionHealth(instructionHealth));
+  if (importedQuality) console.log(`External receipt import: ${importedQuality.status}${options.apply ? " (apply requested)" : " (preview)"}`);
+  for (const remediation of remediations) console.log(`Source remediation: ${JSON.stringify(remediation)}`);
   for (const skill of skills) {
     const statusLabel = skill.status === "managed" ? "installed" : skill.status === "present-unmanaged" ? "installed (unmanaged)" : "missing";
     console.log(`${skill.label}: ${statusLabel} at ${skill.path}`);
@@ -5834,6 +5910,38 @@ function isGovernedMutationCommand(command: Command): boolean {
 
 async function governedCommandContext(command: Command, options: GlobalMutationOptions): Promise<GovernedCommandContext> {
   const path = commandPath(command);
+  if (path === "doctor") {
+    const doctorOptions = command.optsWithGlobals();
+    if (!doctorOptions.qualityReceipt && !doctorOptions.remediate) throw new Error("Doctor --apply requires --quality-receipt or --remediate.");
+    const normalized = normalizeRuntimeScopeOptions(doctorOptions);
+    const targets = await resolveCliTargets(normalized);
+    if (targets.length !== 1) throw new Error("Doctor --apply requires exactly one runtime target.");
+    const target = targets[0]!;
+    const state = await resolveCliTargetState(target, normalized);
+    const config = await readMergedWorkspaceConfig(target.workspaceRoot);
+    const policy = config.schemaVersion === 4 ? config.instructionHealth : undefined;
+    await assertInstructionHealthStateAuditScope(target.workspaceRoot, join(state.installRoot, ".agentwheel"),
+      transportForTarget(target), await mutationPolicyForWorkspace(target.workspaceRoot));
+    const health = await measureInstructionHealth({ adapter: state.adapter, installationType: state.installationType,
+      targetRoot: state.installRoot, transport: transportForTarget(target), policy: policy?.runtimes[state.adapter.name] });
+    if (doctorOptions.qualityReceipt) {
+      const targetTransport = transportForTarget(target);
+      if (targetTransport.kind === "local-run-as" || !targetTransport.instructionHealthState) throw new Error("Private instruction state writes are unsupported by this target transport.");
+      const input = JSON.parse(await readFile(resolve(doctorOptions.qualityReceipt), "utf8"));
+      const assessment = evaluateInstructionQuality(input, instructionQualityContext(health, state.targetFingerprint), policy?.quality?.maxAgeDays ?? 30);
+      if (!assessment.receipt || ["invalid", "wrong-target", "changed"].includes(assessment.status)) throw new Error(assessment.warning ?? "Invalid external instruction assessment.");
+    }
+    const anticipatedPaths = [];
+    const root = join(state.installRoot, ".agentwheel");
+    if (doctorOptions.qualityReceipt) anticipatedPaths.push(instructionQualityReceiptPath(root, instructionQualityContext(health, state.targetFingerprint)));
+    if (doctorOptions.remediate && policy?.remediation) for (const source of policy.remediation.sources) {
+      try {
+        const proposal = await proposeInstructionRemediation(policy.remediation, source);
+        anticipatedPaths.push(instructionRemediationIntentPath(root, state.targetFingerprint, source, proposal.afterHash));
+      } catch { /* Missing sources remain visible proposals in the action report. */ }
+    }
+    return { workspaceRoot: target.workspaceRoot, anticipatedPaths, requiresDeclarativeRepositoryDelta: false };
+  }
   if (path === "fleet register") {
     return { workspaceRoot: homedir(), anticipatedPaths: [globalWorkspaceConfigPath()] };
   }

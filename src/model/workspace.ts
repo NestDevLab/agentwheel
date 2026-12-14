@@ -1,3 +1,5 @@
+import { remoteLinkPolicySchema } from "../instruction-health/diagnostics.js";
+import { instructionRemediationPolicySchema } from "../instruction-health/remediation.js";
 import { workspaceStorageRoot } from "./maintenance-storage.js";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -207,6 +209,23 @@ export const workspaceAgentSchema = z.object({
   }
 });
 
+export const instructionBudgetSchema = z.object({
+  mode: z.enum(["off", "warn", "block"]).default("warn"),
+  maxBytes: z.number().int().positive().optional(),
+}).strict().superRefine((policy, ctx) => {
+  if (policy.mode !== "off" && policy.maxBytes === undefined) {
+    ctx.addIssue({ code: "custom", path: ["maxBytes"], message: "Active instruction budgets require maxBytes." });
+  }
+});
+export const instructionHealthPolicySchema = z.object({
+  runtimes: z.record(z.string().min(1), instructionBudgetSchema).default({}),
+  diagnostics: z.object({ remoteLinks: remoteLinkPolicySchema.optional() }).strict().optional(),
+  quality: z.object({ maxAgeDays: z.number().int().positive().default(30) }).strict().optional(),
+  remediation: instructionRemediationPolicySchema.optional(),
+}).strict();
+export type InstructionHealthPolicy = z.infer<typeof instructionHealthPolicySchema>;
+export type InstructionBudget = z.infer<typeof instructionBudgetSchema>;
+
 const workspaceConfigBaseSchema = z.object({
   bootstrapSkills: z.boolean().optional(),
   registry: workspaceRegistrySchema,
@@ -242,6 +261,7 @@ const workspaceConfigV4Schema = workspaceConfigBaseSchema.extend({
   fleetId: fleetIdSchema.optional(),
   fleets: z.record(fleetIdSchema, registeredFleetSchema).default({}),
   mutationPolicy: mutationPolicySchema.optional(),
+  instructionHealth: instructionHealthPolicySchema.optional(),
 }).strict();
 
 export const workspaceConfigSchema = z.discriminatedUnion("schemaVersion", [
@@ -437,7 +457,7 @@ export function mergeWorkspaceConfig(global: WorkspaceConfig, project: Workspace
     agents: project.agents,
     ...(exports ? { exports } : {}),
     ...(supportsFleetConfig(project) ? { fleetId: project.fleetId, fleets: project.fleets } : {}),
-    ...(project.schemaVersion === 4 ? { mutationPolicy: project.mutationPolicy } : {}),
+    ...(project.schemaVersion === 4 ? { mutationPolicy: project.mutationPolicy, instructionHealth: { ...(global.schemaVersion === 4 ? global.instructionHealth : {}), ...project.instructionHealth, runtimes: { ...(global.schemaVersion === 4 ? global.instructionHealth?.runtimes : {}), ...project.instructionHealth?.runtimes } } } : {}),
   });
 }
 

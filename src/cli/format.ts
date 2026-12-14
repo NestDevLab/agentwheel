@@ -1,3 +1,4 @@
+import { formatInstructionHealth, type InstructionHealthReport } from "../instruction-health/index.js";
 import type { InstallOperation, InstallPlan, PlanAction, PlanChannel } from "../install/plan.js";
 import { summarizePlan } from "../install/plan.js";
 import type { GraphSourcePlanResult } from "../lifecycle/source-plan.js";
@@ -27,6 +28,7 @@ const channelLabels = {
 
 export function formatPlan(plan: InstallPlan): string {
   const lines = [`Plan for ${plan.adapter}/${plan.installationType} at ${plan.targetRoot}`];
+  if (plan.instructionHealth) lines.push(formatInstructionHealth(plan.instructionHealth));
   if (plan.migrationReport) {
     const dropped = plan.migrationReport.dropped.length > 0 ? `; dropped unmanaged ${plan.migrationReport.dropped.join(", ")}` : "";
     lines.push(`MIGRATE  adopted ${plan.migrationReport.adopted} legacy entries${dropped}`);
@@ -56,6 +58,7 @@ export interface PlanReport {
 }
 
 export interface PlanReportTarget {
+  instructionHealth?: InstructionHealthReport;
   adapter: string;
   installationType: string;
   targetRoot: string;
@@ -108,6 +111,7 @@ export function installPlanReportTarget(plan: InstallPlan, graphLockDigest = pla
     targetRoot: plan.targetRoot,
     graphLockDigest: graphLockDigest ?? null,
     hasBlockingChanges: plan.hasBlockingChanges,
+    ...(plan.instructionHealth ? { instructionHealth: plan.instructionHealth } : {}),
     summary: planReportSummary(plan),
     operations: sortedPlanOperations(plan.operations).map(planReportOperation),
   };

@@ -58,6 +58,7 @@ describe("plan JSON output", () => {
         plugin: 0,
       },
     });
+    expect(report.targets[0].instructionHealth).toMatchObject({ totalBytes: 0, coverage: "complete", budget: { mode: "off", blocking: false } });
     expect(report.targets[0].graphLockDigest).toMatch(/^[a-f0-9]{64}$/);
     expect(report.targets[0].operations).toHaveLength(1);
     expectOperationSchema(report.targets[0].operations[0]);
@@ -257,7 +258,33 @@ describe("plan JSON output", () => {
     });
   });
 
-  it("leaves the human plan path unchanged", async () => {
+  it("reports certain configured budget failures through status and doctor exits", async () => {
+    const workspace = await tempRoot(); const source = await mixedPackageFixture("health-exits");
+    await runCli(["install", source, "--adapter", "codex", "--installation-type", "local", "--target-root", workspace, "--only-source", "--no-deps", "--yes"]);
+    await writeWorkspace(workspace, { schemaVersion: 4, packages: [{ name: "health-exits", source, driver: "local", adapter: "codex", installationType: "local", mode: "pinned" }], instructionHealth: { runtimes: { codex: { mode: "block", maxBytes: 1 } } } });
+    for (const command of ["status", "doctor"]) {
+      const failure = await runCli([command, "--adapter", "codex", "--installation-type", "local", "--target-root", workspace, "--json"])
+        .then(() => { throw new Error("Expected a failing instruction budget exit."); }, (error) => error);
+      expect(failure.code).toBe(1);
+      const report = JSON.parse(failure.stdout);
+      const target = command === "status" ? report.targets[0] : report;
+      expect(target.instructionHealth.budget.blocking).toBe(true);
+      if (command === "status") expect(target.health).toBe("FAIL");
+    }
+  });
+
+  it("lets doctor measure an instruction-only custom adapter and warns without a false block", async () => {
+    const workspace = await tempRoot(); const adapterConfig = join(workspace, "adapter.json");
+    await writeFile(adapterConfig, JSON.stringify({ name: "custom", targets: { instructions: { local: { enabled: true, dest: "context.md" } } } }));
+    await writeFile(join(workspace, "context.md"), "unknown native loading");
+    await writeWorkspace(workspace, { schemaVersion: 4, instructionHealth: { runtimes: { custom: { mode: "block", maxBytes: 1 } } } });
+    const result = await runCli(["doctor", "--adapter", "custom", "--adapter-config", adapterConfig, "--installation-type", "local", "--target-root", workspace, "--json"]);
+    const report = JSON.parse(result.stdout);
+    expect(report.instructionHealth.coverage).toBe("uncertain");
+    expect(report.instructionHealth.budget.blocking).toBe(false); expect(report.skills).toEqual([]);
+  });
+
+  it("shows instruction health alongside the human plan", async () => {
     const workspace = await tempRoot();
     const source = await skillPackageFixture("json-human-skill");
 
@@ -268,6 +295,8 @@ describe("plan JSON output", () => {
       RESOLVE json-human-skill@1.0.0+<source-hash> source=local:<source> selected=[skills/json-human-skill] requiredBy=[workspace:json-human-skill]
       LOCK    <workspace>/.agentwheel/locks/codex/codex/<fingerprint>.graph-lock.json (<digest>)
       Plan for codex/local at <workspace>
+      Instructions: 0 physical UTF-8 bytes; 0 certain loaded bytes; 0 conditional bytes; 0 unknown bytes; complete; PASS; budget off; hash <hash>
+        Excluded: Codex command policy rules, skills and conditional descendant instructions.
       CREATE   MANAGED  skills/json-human-skill <stage>/skills/json-human-skill -> .agents/skills/json-human-skill (destination missing)
       Summary: create 1, update 0, skip 0, remove 0, keep 0, drift 0, conflict 0, plugin 0"
     `);
@@ -372,6 +401,7 @@ function normalizeHumanPlan(value: string, workspace: string, source: string): s
     .replace(/json-human-skill@1\.0\.0\+[a-f0-9]+/g, "json-human-skill@1.0.0+<source-hash>")
     .replace(/<workspace>\/\.agentwheel\/locks\/codex\/codex\/[a-f0-9]+\.graph-lock\.json/g, "<workspace>/.agentwheel/locks/codex/codex/<fingerprint>.graph-lock.json")
     .replace(/\([a-f0-9]{64}\)/g, "(<digest>)")
+    .replace(/hash [a-f0-9]{64}/g, "hash <hash>")
     .replace(/\S*\/agentwheel-render-[^/\s]+\/agentwheel-stage-[^/\s]+/g, "<stage>");
 }
 
@@ -393,6 +423,7 @@ interface PlanJsonTarget {
   targetRoot: string;
   graphLockDigest: string | null;
   hasBlockingChanges: boolean;
+  instructionHealth: { totalBytes: number; coverage: string; budget: { mode: string; blocking: boolean } };
   summary: Record<string, number>;
   operations: PlanJsonOperation[];
 }

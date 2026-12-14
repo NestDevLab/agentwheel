@@ -173,7 +173,7 @@ export function managedInstructionSelector(selector: string | undefined, artifac
   return unscoped?.includes("/") ? unscoped : selector;
 }
 
-function renderManagedInstructionBlock(selector: string, source: string): { block: string; hash: string } {
+export function renderManagedInstructionBlock(selector: string, source: string): { block: string; hash: string } {
   const body = managedBlockBody(source);
   const hash = hashText(body);
   return {
@@ -182,7 +182,7 @@ function renderManagedInstructionBlock(selector: string, source: string): { bloc
   };
 }
 
-function upsertManagedInstructionBlock(
+export function upsertManagedInstructionBlock(
   content: string,
   selector: string,
   block: string,
@@ -203,7 +203,7 @@ function upsertManagedInstructionBlock(
   return `${content.slice(0, existing.start)}${block}${content.slice(existing.end)}`;
 }
 
-function removeManagedBlockFromContent(
+export function removeManagedBlockFromContent(
   content: string,
   selector: string,
   options: ManagedInstructionBlockMutationOptions,

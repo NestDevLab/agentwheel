@@ -4,3 +4,5 @@ export { createCombinedInstallPlan, createInstallPlan, summarizePlan, type Insta
 export type { DesiredArtifact, DesiredEntryMeta } from "./desired.js";
 export { createOwnershipUninstallPlan, createUninstallPlan } from "./uninstall.js";
 export { abortApplyJournal, readApplyJournal, type AbortedApplyJournal } from "./transaction.js";
+
+export { measureInstructionHealth, formatInstructionHealth, refreshInstructionHealth, type InstructionHealthReport, type InstructionHealthOptions } from "../instruction-health/index.js";

@@ -1,3 +1,4 @@
+import { measureInstructionHealth, refreshInstructionHealth, formatInstructionHealth } from "../instruction-health/index.js";
 import { runProcess } from "../mutation/process.js";
 import { codexResolutionPath, reconcileCodexConcurrency, recoverCodexConcurrency } from "../adapters/codex-user-config.js";
 import { withCodexConfigRpc } from "../adapters/codex-native-rpc.js";
@@ -2926,7 +2927,9 @@ async function buildGraphPlansForTarget(
 ) {
   const bundleRoots: string[] = [];
   try {
-    return await collectGraphPlansForTarget(target, source, options, behavior, bundleRoots);
+    const results = await collectGraphPlansForTarget(target, source, options, behavior, bundleRoots);
+    for (const result of results) await refreshInstructionHealth(result.plan, transportForTarget(target));
+    return results;
   } catch (error) {
     await Promise.all(bundleRoots.map((root) => rm(root, { recursive: true, force: true })));
     throw error;
@@ -4622,7 +4625,11 @@ async function collectTargetStatus(target: RuntimeTarget, options: GraphCliOptio
       installed,
     };
   });
+  const instructionHealth = await measureInstructionHealth({ adapter, installationType,
+    targetRoot: state.installRoot, transport: transportForTarget(target),
+    policy: config.schemaVersion === 4 ? config.instructionHealth?.runtimes[adapter.name] : undefined });
   const health: StatusHealth[] = [];
+  if (instructionHealth.budget.exceeded || instructionHealth.coverage === "uncertain") health.push("WARN");
   if ((!manifest && foreignObservations.length === 0) || !effectiveGraphLock) health.push("FAIL");
   if (pending.error) health.push("DEGRADED");
   if (pending.driftCount > 0 || pending.conflictCount > 0) health.push("FAIL");
@@ -4631,6 +4638,7 @@ async function collectTargetStatus(target: RuntimeTarget, options: GraphCliOptio
   else if (packages.some((pkg) => pkg.updateAvailableAllowed || pkg.updateAvailableOverall)) health.push("WARN");
 
   return {
+    instructionHealth,
     adapter: adapter.name,
     installationType,
     targetRoot: state.installRoot,
@@ -5027,6 +5035,7 @@ function printStatusReport(report: StatusReport): void {
 
 function printTargetStatus(target: StatusTarget): void {
   console.log(`Status for ${target.adapter}/${target.installationType} at ${target.targetRoot} (health: ${target.health})`);
+  if (target.instructionHealth) console.log(formatInstructionHealth(target.instructionHealth));
   console.log(target.manifestRevision
     ? `Install manifest: ${target.manifestEntryCount} entries, revision ${target.manifestRevision}`
     : "Install manifest: missing");
@@ -5153,24 +5162,21 @@ async function printDoctor(
 ): Promise<void> {
   const adapterOptions = adapterOptionsForTarget(target, options);
   const adapter = await resolveAdapterForTarget(target, adapterOptions);
-  const installationType = options.installationType ?? target.installationType ?? resolveInstallationTypeForArtifacts(adapter, ["skills"]);
+  const installationType = options.installationType ?? target.installationType ?? resolveInstallationTypeForArtifacts(adapter, adapter.targets.skills ? ["skills"] : ["instructions"]);
   const targetMapping = targetMappingForArtifact(adapter, "skills", installationType);
-  if (!targetMapping?.enabled) {
-    throw new Error(`Adapter ${adapter.name} does not support skills for installation type '${installationType}'.`);
-  }
   const state = await resolveCliTargetState(target, { ...options, installationType });
   const manifest = state.manifest;
   const requestedSkills = doctorSkillRequests(target, options);
   const skills = [];
-  for (const request of requestedSkills) {
-    const skillPath = join(state.installRoot, targetMapping.dest, request.name);
+  for (const request of targetMapping?.enabled ? requestedSkills : []) {
+    const skillPath = join(state.installRoot, targetMapping!.dest, request.name);
     const exists = await pathExists(skillPath);
     const manifestEntry = manifest?.entries.find((entry) => {
       if (entry.artifactType !== "skills") return false;
       const legacyInstallName = "installName" in entry && typeof entry.installName === "string" ? entry.installName : undefined;
       return entry.artifactName === request.name
         || legacyInstallName === request.name
-        || entry.path === join(targetMapping.dest, request.name);
+        || entry.path === join(targetMapping!.dest, request.name);
     });
     const status = manifestEntry ? "managed" : exists ? "present-unmanaged" : "missing";
     skills.push({
@@ -5190,7 +5196,12 @@ async function printDoctor(
     });
   }
 
+  const healthConfig = await readMergedWorkspaceConfig(target.workspaceRoot);
+  const instructionHealth = await measureInstructionHealth({ adapter, installationType,
+    targetRoot: state.installRoot, transport: transportForTarget(target),
+    policy: healthConfig.schemaVersion === 4 ? healthConfig.instructionHealth?.runtimes[adapter.name] : undefined });
   const report = {
+    instructionHealth,
     adapter: adapter.name,
     installationType,
     targetRoot: target.targetRoot,
@@ -5205,6 +5216,7 @@ async function printDoctor(
   }
 
   console.log(`Doctor for ${adapter.name}/${installationType} at ${state.installRoot}`);
+  console.log(formatInstructionHealth(instructionHealth));
   for (const skill of skills) {
     const statusLabel = skill.status === "managed" ? "installed" : skill.status === "present-unmanaged" ? "installed (unmanaged)" : "missing";
     console.log(`${skill.label}: ${statusLabel} at ${skill.path}`);

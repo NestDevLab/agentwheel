@@ -1,3 +1,4 @@
+import { measureInstructionHealth } from "../instruction-health/index.js";
 import { assertJsonKeyOwnershipInventory, assertOwnedJsonKeys, jsonFileHash, renderJsonKeyTransition } from "./json-key-ownership.js";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -233,6 +234,16 @@ async function applyPlanTransactionally(
   options: ApplyOptions & { sourceLock?: SourceLock } = {},
 ): Promise<InstallManifest> {
   const transport = options.transport ?? localTransport;
+  if (plan.instructionHealthContext) {
+    const health = await measureInstructionHealth({ ...plan.instructionHealthContext,
+      installationType: plan.installationType, targetRoot: plan.targetRoot,
+      operations: plan.operations, transport });
+    if (health.budget.blocking) throw new Error(`Instruction budget exceeded: ${health.totalBytes} > ${health.budget.maxBytes} UTF-8 bytes.`);
+    if (plan.instructionHealthContext.policy?.mode === "block" && plan.instructionHealth
+      && health.contentHash !== plan.instructionHealth.contentHash) {
+      throw new Error("Instruction inputs changed after planning; replan needed.");
+    }
+  }
   const scope = { installationType: plan.installationType, stateKey: plan.stateKey };
   const openClawAcceptCapabilities = createOpenClawCapabilityDetector(async (args) => {
     if (transport.kind === "local") return (await execFileAsync("openclaw", args, { timeout: 10_000 })).stdout;

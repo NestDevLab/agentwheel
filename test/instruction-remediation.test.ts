@@ -18,7 +18,13 @@ async function fixture(authoredBy: "human" | "machine" = "machine") {
   }], executor: { command: [process.execPath, "executor.mjs"] } });
   const records = new Map<string, InstructionRemediationRecord>();
   const journal: InstructionRemediationJournal = {
-    read: async key => records.get(key), write: async (key, value) => { records.set(key, value); },
+    claim: async (key, value) => {
+      const previous = records.get(key);
+      if (previous) return { claimed: false, record: previous };
+      records.set(key, value);
+      return { claimed: true, record: value };
+    },
+    write: async (key, value) => { records.set(key, value); },
   };
   return { root, policy, source: policy.sources[0]!, journal, records };
 }
@@ -58,7 +64,15 @@ describe("source-only instruction remediation", () => {
         revision: 'a'.repeat(40), pullRequestUrl: 'https://example.com/example/instructions/pull/1' }));
     `);
     f.policy.executor!.command.push("$(touch SHOULD_NOT_EXIST);literal");
-    const result = await executeInstructionRemediation(f.policy, f.source, f.journal);
+    let claims = 0;
+    const claim = f.journal.claim;
+    f.journal.claim = async (...args) => { const result = await claim(...args); if (result.claimed) claims++; return result; };
+    const [result, concurrent] = await Promise.all([
+      executeInstructionRemediation(f.policy, f.source, f.journal),
+      executeInstructionRemediation(f.policy, f.source, f.journal),
+    ]);
+    expect(claims).toBe(1);
+    expect(concurrent.operationId).toBe(result.operationId);
     expect(result.status).toBe("pr-created");
     expect(result.result?.afterHash).toBe(digest("# Instructions\nText.\n"));
     expect(await readFile(join(f.root, f.source.path), "utf8")).toContain("\r\n");
@@ -82,5 +96,26 @@ describe("source-only instruction remediation", () => {
     const f = await fixture();
     const source = { ...f.source, path: "../outside.md" };
     await expect(proposeInstructionRemediation({ ...f.policy, sources: [source] }, source)).rejects.toThrow();
+  });
+
+  it("rejects malformed or mismatched journal replays", async () => {
+    const f = await fixture();
+    f.journal.claim = async () => ({ claimed: false, record: { status: "pr-created" } });
+    await expect(executeInstructionRemediation(f.policy, f.source, f.journal)).rejects.toThrow();
+    f.journal.claim = async (_key, record) => ({ claimed: false, record: {
+      ...record, proposal: { ...record.proposal, beforeHash: "a".repeat(64) },
+    } });
+    await expect(executeInstructionRemediation(f.policy, f.source, f.journal)).rejects.toThrow("different source");
+  });
+
+  it("distinguishes a source race before dispatch from unknown delivery", async () => {
+    const f = await fixture();
+    const claim = f.journal.claim;
+    f.journal.claim = async (...args) => {
+      const result = await claim(...args);
+      await writeFile(join(f.root, f.source.path), "concurrent edit");
+      return result;
+    };
+    expect((await executeInstructionRemediation(f.policy, f.source, f.journal)).status).toBe("not-dispatched");
   });
 });

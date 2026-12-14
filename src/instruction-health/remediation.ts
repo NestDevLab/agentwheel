@@ -54,15 +54,42 @@ export type InstructionRemediationResult = z.infer<typeof instructionRemediation
 export interface InstructionRemediationRecord {
   schemaVersion: 1;
   operationId: string;
-  status: "pending" | "pr-created" | "delivery-unknown";
+  status: "pending" | "pr-created" | "delivery-unknown" | "not-dispatched";
   proposal: InstructionRemediationProposal;
   result?: InstructionRemediationResult;
 }
 
 /** Durable storage is supplied by the owning workspace's governed operation. */
 export interface InstructionRemediationJournal {
-  read(key: string): Promise<InstructionRemediationRecord | undefined>;
+  /** Atomically create pending intent, or return the existing record. Never overwrite. */
+  claim(key: string, record: InstructionRemediationRecord): Promise<{ claimed: boolean; record: unknown }>;
   write(key: string, record: InstructionRemediationRecord): Promise<void>;
+}
+
+const proposalSchema = z.object({
+  sourceId: z.string().min(1), repository: z.string().min(1), path: z.string().min(1),
+  transformation: z.literal("normalize-crlf"), beforeHash: sha256, afterHash: sha256,
+  beforeBytes: z.number().int().nonnegative(), afterBytes: z.number().int().nonnegative(),
+  disposition: z.enum(["warning", "proposal", "automatic", "unchanged"]), reason: z.string(),
+}).strict();
+export const instructionRemediationRecordSchema = z.object({
+  schemaVersion: z.literal(1), operationId: z.string().uuid(),
+  status: z.enum(["pending", "pr-created", "delivery-unknown", "not-dispatched"]),
+  proposal: proposalSchema, result: instructionRemediationResultSchema.optional(),
+}).strict().superRefine((record, ctx) => {
+  if ((record.status === "pr-created") !== Boolean(record.result)) {
+    ctx.addIssue({ code: "custom", message: "Only a completed source PR record requires a result." });
+  }
+});
+
+function assertCorrelated(result: InstructionRemediationResult, record: InstructionRemediationRecord): void {
+  const proposal = record.proposal;
+  for (const [actual, expected] of [
+    [result.operationId, record.operationId], [result.repository, proposal.repository],
+    [result.sourceId, proposal.sourceId], [result.path, proposal.path],
+    [result.beforeHash, proposal.beforeHash], [result.afterHash, proposal.afterHash],
+    [result.transformation, proposal.transformation],
+  ]) if (actual !== expected) throw new Error("Source PR executor returned an uncorrelated result.");
 }
 
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -116,13 +143,20 @@ export async function executeInstructionRemediation(
   const proposal = await proposeInstructionRemediation(policy, sourceInput);
   if (proposal.disposition !== "automatic" || !policy.executor) throw new Error("This source is proposal-only; no executor was invoked.");
   const key = hash(JSON.stringify([source.repository, source.id, source.path, proposal.beforeHash, proposal.afterHash]));
-  const previous = await journal.read(key);
-  // A prior invocation might have created a PR. Reconcile it externally using its ID.
-  if (previous) return previous;
   const record: InstructionRemediationRecord = { schemaVersion: 1, operationId: randomUUID(), status: "pending", proposal };
-  await journal.write(key, record);
+  const claim = await journal.claim(key, record);
+  const previous = instructionRemediationRecordSchema.parse(claim.record);
+  for (const property of ["sourceId", "repository", "path", "transformation", "beforeHash", "afterHash"] as const) {
+    if (previous.proposal[property] !== proposal[property]) throw new Error("Stored remediation intent belongs to a different source proposal.");
+  }
+  if (previous.result) assertCorrelated(previous.result, previous);
+  // A prior invocation might have created a PR. Reconcile it externally using its ID.
+  if (!claim.claimed) return previous;
+  if (previous.operationId !== record.operationId || previous.status !== "pending") throw new Error("Journal claim did not preserve the pending operation.");
+  let dispatched = false;
   try {
     const text = await sourceContent(source); // Revalidate after durable intent, immediately before dispatch.
+    dispatched = true;
     const response = await runProcess(policy.executor.command[0]!, policy.executor.command.slice(1), {
       cwd: source.root,
       input: JSON.stringify({ ...record, action: "create-source-pull-request", sourceRoot: source.root,
@@ -131,17 +165,12 @@ export async function executeInstructionRemediation(
       includeFailureOutput: false, killProcessGroup: true,
     });
     const result = instructionRemediationResultSchema.parse(JSON.parse(response.stdout.toString("utf8")));
-    for (const [actual, expected] of [
-      [result.operationId, record.operationId], [result.repository, source.repository],
-      [result.sourceId, source.id], [result.path, source.path],
-      [result.beforeHash, proposal.beforeHash], [result.afterHash, proposal.afterHash],
-      [result.transformation, proposal.transformation],
-    ]) if (actual !== expected) throw new Error("Source PR executor returned an uncorrelated result.");
+    assertCorrelated(result, record);
     const completed: InstructionRemediationRecord = { ...record, status: "pr-created", result };
     await journal.write(key, completed);
     return completed;
   } catch {
-    const unknown: InstructionRemediationRecord = { ...record, status: "delivery-unknown" };
+    const unknown: InstructionRemediationRecord = { ...record, status: dispatched ? "delivery-unknown" : "not-dispatched" };
     await journal.write(key, unknown);
     return unknown;
   }

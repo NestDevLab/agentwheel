@@ -1,4 +1,14 @@
+import { z } from "zod";
 import { dirname, isAbsolute, resolve } from "node:path";
+import { z } from "zod";
+
+export const remoteLinkPolicySchema = z.object({
+  allowedHosts: z.array(z.string().trim().min(1).max(255).refine(host =>
+    !/[\s/@?#]/u.test(host) && !host.includes("://"), "Use an exact host with optional port, not a URL")).default([]),
+  timeoutMs: z.number().int().positive().max(10_000).default(3000),
+  maxRequests: z.number().int().positive().max(100).default(20),
+}).strict();
+export type RemoteLinkPolicy = z.infer<typeof remoteLinkPolicySchema>;
 
 export interface InstructionTextInput {
   id: string;
@@ -7,7 +17,7 @@ export interface InstructionTextInput {
   certain?: boolean;
 }
 export interface InstructionFinding {
-  code: "duplicate-text" | "missing-reference" | "invalid-reference" | "missing-skill" | "runtime-read-limit";
+  code: "duplicate-text" | "missing-reference" | "missing-remote-link" | "invalid-reference" | "missing-skill" | "runtime-read-limit";
   severity: "warning";
   sources: string[];
   detail: string;
@@ -24,15 +34,47 @@ export interface InstructionDiagnosticOptions {
   skillsComplete?: boolean;
   homeRoot?: string;
   runtimeReadLimit?: { label: string; maxBytes: number; measuredBytes: number; certain: boolean };
+  remoteLinks?: RemoteLinkPolicy;
+  fetch?: typeof globalThis.fetch;
 }
 
-/** Local, deterministic checks. No network requests or model judgments. */
+/** Deterministic checks. Remote probes require an explicit workspace host allowlist. */
 export async function inspectInstructionDiagnostics(options: InstructionDiagnosticOptions): Promise<InstructionDiagnostics> {
   const findings: InstructionFinding[] = [];
   const unchecked = new Set<string>();
   const paragraphs = new Map<string, Set<string>>();
   const paths = new Map<string, boolean | undefined>();
   const ids = new Map(options.inputs.map(input => [input.id, input]));
+  const remotePolicy = options.remoteLinks ? remoteLinkPolicySchema.parse(options.remoteLinks) : undefined;
+  const remoteResults = new Map<string, "exists" | "missing" | "unknown">();
+  const allowedHosts = new Set(remotePolicy?.allowedHosts.map(host => host.toLowerCase()) ?? []);
+  const probeRemote = async (raw: string): Promise<{ outcome: "exists" | "missing" | "unknown"; label?: string }> => {
+    let url: URL;
+    try { url = new URL(raw); } catch { return { outcome: "unknown" }; }
+    if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) return { outcome: "unknown" };
+    if (!remotePolicy || !allowedHosts.has(url.host.toLowerCase())) return { outcome: "unknown" };
+    url.hash = "";
+    const key = url.href;
+    const label = `${url.origin}${url.pathname}`; // Do not echo query credentials into reports.
+    if (remoteResults.has(key)) return { outcome: remoteResults.get(key)!, label };
+    if (remoteResults.size >= remotePolicy.maxRequests) {
+      unchecked.add("Remote link request limit reached; remaining URLs are unchecked.");
+      return { outcome: "unknown", label };
+    }
+    // Reserve the bounded request before dispatch. Redirects never contact another host.
+    remoteResults.set(key, "unknown");
+    try {
+      const response = await (options.fetch ?? globalThis.fetch)(key, {
+        method: "HEAD", redirect: "manual", credentials: "omit",
+        signal: AbortSignal.timeout(remotePolicy.timeoutMs),
+      });
+      const outcome = response.status === 404 || response.status === 410 ? "missing"
+        : response.status >= 200 && response.status < 300 ? "exists" : "unknown";
+      await response.body?.cancel();
+      remoteResults.set(key, outcome);
+      return { outcome, label };
+    } catch { return { outcome: "unknown", label }; }
+  };
   for (const input of options.inputs) {
     // Ignore comments and fenced code for semantic reference/skill checks. Duplicate
     // paragraphs remain exact text matches, not a recommendation to delete policy.
@@ -53,7 +95,11 @@ export async function inspectInstructionDiagnostics(options: InstructionDiagnost
     for (const raw of references) {
       if (raw.startsWith("#")) { unchecked.add("In-document anchors are not validated."); continue; }
       if (/^[a-z][a-z\d+.-]*:/iu.test(raw) || raw.startsWith("//")) {
-        unchecked.add("Remote URLs and non-file URI schemes are not fetched."); continue;
+        const probe = await probeRemote(raw);
+        if (probe.outcome === "missing") findings.push({ code: "missing-remote-link", severity: "warning", sources: [input.id],
+          detail: `Remote link returned 404 or 410: ${probe.label}`, certain: input.certain !== false });
+        else if (probe.outcome === "unknown") unchecked.add("Remote URLs without an allowed host or a conclusive HEAD response, and non-file URI schemes, are unchecked.");
+        continue;
       }
       let path: string;
       try {
@@ -105,3 +151,10 @@ export async function inspectInstructionDiagnostics(options: InstructionDiagnost
   }
   return { findings, unchecked: [...unchecked].sort() };
 }
+
+export const instructionDiagnosticsSchema: z.ZodType<InstructionDiagnostics> = z.object({
+  findings: z.array(z.object({
+    code: z.enum(["duplicate-text", "missing-reference", "missing-remote-link", "invalid-reference", "missing-skill", "runtime-read-limit"]),
+    severity: z.literal("warning"), sources: z.array(z.string()), detail: z.string(), certain: z.boolean(),
+  })), unchecked: z.array(z.string()),
+});

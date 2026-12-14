@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { inspectInstructionDiagnostics } from "../src/instruction-health/diagnostics.js";
+import { inspectInstructionDiagnostics, remoteLinkPolicySchema } from "../src/instruction-health/diagnostics.js";
 
 describe("deterministic instruction diagnostics", () => {
   it("reports exact duplicate paragraphs across distinct sources without suggesting semantic deletion", async () => {
@@ -18,7 +18,7 @@ describe("deterministic instruction diagnostics", () => {
     expect(report.findings).toEqual([expect.objectContaining({ code: "missing-reference", detail: "Missing local reference: /project/old guide.md" })]);
     expect(pathExists).toHaveBeenCalledWith("/project/guide.md");
     expect(pathExists).toHaveBeenCalledTimes(2);
-    expect(report.unchecked).toContain("Remote URLs and non-file URI schemes are not fetched.");
+    expect(report.unchecked).toContain("Remote URLs without an allowed host or a conclusive HEAD response, and non-file URI schemes, are unchecked.");
   });
 
   it("does not claim absence on access errors, missing home or incomplete skill inventories", async () => {
@@ -58,5 +58,43 @@ describe("deterministic instruction diagnostics", () => {
     const report = await inspectInstructionDiagnostics({ inputs: [], pathExists: async () => true,
       runtimeReadLimit: { label: "Project document budget", measuredBytes: 32769, maxBytes: 32768, certain: true } });
     expect(report.findings).toEqual([expect.objectContaining({ code: "runtime-read-limit", certain: true, severity: "warning" })]);
+  });
+
+  it("probes only explicitly allowed hosts with bounded credential-free HEAD requests", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async url => new Response(null, { status: String(url).includes("/gone") ? 410 : 200 }));
+    const report = await inspectInstructionDiagnostics({ inputs: [{ id: "root", path: "/project/root.md",
+      content: "[gone](https://allowed.example/gone?private=value) [ok](https://allowed.example/ok) [other](https://other.example/gone) [credentials](https://user:password@allowed.example/gone)" }],
+      pathExists: async () => true, fetch,
+      remoteLinks: remoteLinkPolicySchema.parse({ allowedHosts: ["allowed.example"] }) });
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch).toHaveBeenCalledWith("https://allowed.example/gone?private=value", expect.objectContaining({ method: "HEAD", redirect: "manual", credentials: "omit", signal: expect.any(AbortSignal) }));
+    expect(report.findings).toEqual([expect.objectContaining({ code: "missing-remote-link", detail: "Remote link returned 404 or 410: https://allowed.example/gone" })]);
+    expect(JSON.stringify(report)).not.toContain("private=value");
+    expect(JSON.stringify(report)).not.toContain("password");
+  });
+
+  it("keeps redirects, HEAD rejection and network failures unknown instead of reporting missing links", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async url => {
+      if (String(url).endsWith("/network")) throw new Error("Unavailable");
+      return new Response(null, { status: String(url).endsWith("/redirect") ? 302 : 405 });
+    });
+    const report = await inspectInstructionDiagnostics({ inputs: [{ id: "root", path: "/project/root.md",
+      content: "[redirect](https://allowed.example/redirect) [method](https://allowed.example/method) [network](https://allowed.example/network)" }],
+      pathExists: async () => true, fetch,
+      remoteLinks: remoteLinkPolicySchema.parse({ allowedHosts: ["allowed.example"] }) });
+    expect(report.findings).toEqual([]);
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(report.unchecked.length).toBeGreaterThan(0);
+  });
+
+  it("enforces the request cap and does no remote work by default", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response(null, { status: 404 }));
+    const inputs = [{ id: "root", path: "/project/root.md", content: "[one](https://allowed.example/one) [two](https://allowed.example/two)" }];
+    await inspectInstructionDiagnostics({ inputs, pathExists: async () => true, fetch });
+    expect(fetch).not.toHaveBeenCalled();
+    const report = await inspectInstructionDiagnostics({ inputs, pathExists: async () => true, fetch,
+      remoteLinks: remoteLinkPolicySchema.parse({ allowedHosts: ["allowed.example"], maxRequests: 1 }) });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(report.unchecked).toContain("Remote link request limit reached; remaining URLs are unchecked.");
   });
 });

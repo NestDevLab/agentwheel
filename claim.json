@@ -1,11 +1,11 @@
 {
-  "changed_refs": [
-    "refs/heads/pr/instruction-health-followup"
-  ],
-  "claimed_at": "2026-12-14T11:34:19+00:00",
+  "changed_refs": [],
+  "claimed_at": "2026-12-14T11:45:07+00:00",
+  "closed": true,
   "coordination_id": "default",
-  "operation_token": "6b756dfc-bf36-4b8e-90f6-44c1ca768bc5",
-  "publication_scope": "stack:instruction-health-followup",
+  "operation_token": "6acd6c10-adf2-4c38-b576-e6e08f1b42c5",
+  "publication_scope": "close:instruction-health-followup",
+  "reason": "absorbed",
   "source_ref": "refs/heads/pr/instruction-health-followup",
   "syncwheel_version": "0.53.22"
 }

@@ -24,3 +24,23 @@ it("rejects a changed profile and preserves an unmanaged executable", () => {
     rmSync(HOME, { recursive: true, force: true });
   }
 });
+
+it("refuses an orphan version directory without invoking its executable", () => {
+  const HOME = mkdtempSync(join(tmpdir(), "bootstrap-"));
+  try {
+    const script = readFileSync("scripts/bootstrap.sh", "utf8");
+    const version = /^version=(.+)$/m.exec(script)![1]!;
+    const dir = join(HOME, ".local/share/agentwheel-cli", version, "node_modules/.bin");
+    mkdirSync(dir, { recursive: true });
+    const marker = join(HOME, "marker");
+    writeFileSync(marker, "untouched");
+    writeFileSync(join(dir, "agentwheel"), '#!/bin/sh\necho ran > "$HOME/marker"\n', { mode: 0o700 });
+    const result = spawnSync("bash", ["scripts/bootstrap.sh"],
+      { env: { ...process.env, HOME }, encoding: "utf8" });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("Unverified installation");
+    expect(readFileSync(marker, "utf8")).toBe("untouched");
+  } finally {
+    rmSync(HOME, { recursive: true, force: true });
+  }
+});

@@ -1,7 +1,7 @@
 # Cloud bootstrap
 
 Use a dedicated Linux task home with Bash, Node 22+, npm, curl, OpenSSL and GNU
-coreutils. Fetch scripts/bootstrap.sh from a reviewed commit over HTTPS and
+coreutils, diffutils and flock. Fetch scripts/bootstrap.sh from a reviewed commit over HTTPS and
 verify its SHA-256 against a separately reviewed digest before invoking Bash.
 Keep the setup script and its inputs outside project checkouts.
 
@@ -14,6 +14,9 @@ No credentials belong in the installer or command line.
 
 The npm tarball is pinned by SHA-512. npm resolves its transitive dependencies
 with lifecycle scripts disabled. This is not a hermetic dependency lock.
-An existing unrelated executable blocks installation. The same pinned version
-can be reused offline. Include ~/.local/bin in PATH for subsequent shells.
+An existing unrelated executable blocks installation. Each bootstrap requires network access to rebuild
+from the verified tarball. Before reusing an existing linked CLI, compare the
+entire tree including link targets with that fresh build. An orphan directory,
+changed dependency or content mismatch requires a clean environment. Routine
+profile reconciliation uses the enrolled tools and does not rerun bootstrap. Include ~/.local/bin in PATH for subsequent shells.
 Change versions by publishing a new setup on a clean environment snapshot.

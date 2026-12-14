@@ -12,7 +12,12 @@ if (( $# )); then
 fi
 root="$HOME/.local/share/agentwheel-cli"
 bin="$HOME/.local/bin"
+for dir in "$HOME/.local" "$HOME/.local/share" "$root" "$bin"; do
+  [[ ! -L $dir ]] || die 'Linked installation directory'
+done
 mkdir -p "$root" "$bin"
+exec 7<"$root"
+flock -n 7 || die 'Bootstrap already running'
 stage=$(mktemp -d "$root/.build.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 if (( $# )); then
@@ -25,15 +30,23 @@ entry="$dest/node_modules/.bin/agentwheel"
 if [[ -e $link || -L $link ]]; then
   [[ -L $link && $(readlink "$link") == "$entry" ]] || die 'Existing CLI is unmanaged'
 fi
-if [[ ! -e $dest ]]; then
-  curl -fsS --proto '=https' --max-time 120 "https://registry.npmjs.org/agentwheel/-/agentwheel-$version.tgz" -o "$stage/cli.tgz"
-  [[ $(openssl dgst -sha512 -binary "$stage/cli.tgz" | openssl base64 -A) == "$integrity" ]] ||
-    die 'Agentwheel digest mismatch'
-  npm install --prefix "$stage/app" --ignore-scripts --no-audit --no-fund --no-save "$stage/cli.tgz" >&2
-  [[ $("$stage/app/node_modules/.bin/agentwheel" --version) == "$version" ]] || die 'CLI smoke failed'
-  mv -T "$stage/app" "$dest"
+if [[ -L $dest || -e $dest ]]; then
+  [[ -d $dest && ! -L $dest && -L $link ]] || die 'Unverified installation directory'
 fi
-[[ ! -L $dest && $("$entry" --version) == "$version" ]] || die 'Unexpected CLI installation'
-if [[ ! -L $link ]]; then ln -s "$entry" "$link"; fi
+# Rebuild from the verified tarball before trusting any executable, including on replay.
+curl -fsS --proto '=https' --max-time 120 "https://registry.npmjs.org/agentwheel/-/agentwheel-$version.tgz" -o "$stage/cli.tgz"
+[[ $(openssl dgst -sha512 -binary "$stage/cli.tgz" | openssl base64 -A) == "$integrity" ]] ||
+  die 'Agentwheel digest mismatch'
+npm install --prefix "$stage/app" --ignore-scripts --no-audit --no-fund --no-save "$stage/cli.tgz" >&2
+[[ $("$stage/app/node_modules/.bin/agentwheel" --version) == "$version" ]] || die 'CLI smoke failed'
+if [[ -e $dest ]]; then
+  [[ ! -L $dest ]] && diff --no-dereference -qr "$stage/app" "$dest" >/dev/null ||
+    die 'Installed tree differs from the verified build'
+else
+  mv -Tn "$stage/app" "$dest"
+  [[ ! -e $stage/app ]] || die 'Installation directory appeared during setup'
+fi
+if [[ ! -L $link ]]; then ln -sT "$entry" "$link"; fi
+[[ $(readlink "$link") == "$entry" ]] || die 'Unexpected CLI link'
 export PATH="$bin:$PATH"
 if (( $# )); then bash "$stage/profile" "$2"; else agentwheel --version; fi

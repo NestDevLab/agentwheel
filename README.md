@@ -1064,6 +1064,7 @@ Built-in runtime targets:
 - [`docs/spec/openpack.md`](docs/spec/openpack.md) — OpenPack package spec.
 - [`docs/fleet-config.md`](docs/fleet-config.md) — named agents, SSH targets, and profiles.
 - [`docs/instruction-health.md`](docs/instruction-health.md) — instruction byte budgets, external quality assessments, and source remediation.
+- [`docs/instruction-quality-review.md`](docs/instruction-quality-review.md) — external reviewer procedure and inactive monthly/content-change dispatch proposal.
 - [`docs/design/federated-fleet-clusters.md`](docs/design/federated-fleet-clusters.md) — federating autonomous workspaces under one doctor/update control plane.
 - [`docs/design/artifact-harness-compatibility.md`](docs/design/artifact-harness-compatibility.md) — artifact/harness compatibility matrix and rule semantics.
 - Resource catalogue: https://www.nestdev.it/agentwheel/catalogue.html.

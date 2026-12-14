@@ -13,7 +13,7 @@ describe("deterministic instruction diagnostics", () => {
 
   it("resolves local links from each source using the supplied target transport", async () => {
     const pathExists = vi.fn(async (path: string) => path === "/project/guide.md");
-    const report = await inspectInstructionDiagnostics({ inputs: [{ id: "root", path: "/project/root.md",
+    const report = await inspectInstructionDiagnostics({ inputs: [{ id: "root", path: "/project/root.md", referenceBase: "/project",
       content: "[guide](guide.md#start) [old](old%20guide.md) [site](https://example.com)" }], pathExists });
     expect(report.findings).toEqual([expect.objectContaining({ code: "missing-reference", detail: "Missing local reference: /project/old guide.md" })]);
     expect(pathExists).toHaveBeenCalledWith("/project/guide.md");
@@ -97,4 +97,38 @@ describe("deterministic instruction diagnostics", () => {
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(report.unchecked).toContain("Remote link request limit reached; remaining URLs are unchecked.");
   });
+  it("excludes slash commands and placeholders instead of claiming files are missing", async () => {
+    const pathExists = vi.fn(async () => false);
+    const report = await inspectInstructionDiagnostics({ inputs: [{ id: "root", path: "/project/AGENTS.md", referenceBase: "/project",
+      content: "Run `/goal` and `/self-improve`. See `roles/<name>/AGENTS.md`, `${ROOT}/policy.md`, `/base/{role}/AGENTS.md` and `roles/*/AGENTS.md`." }], pathExists });
+    expect(pathExists).not.toHaveBeenCalled(); expect(report.findings).toEqual([]);
+    expect(report.unchecked).toContain("Slash command mentions are not filesystem references.");
+    expect(report.unchecked).toContain("Template and placeholder references are unchecked.");
+  });
+
+  it("does not infer a relative base from an installed path or a root mentioned in prose", async () => {
+    const pathExists = vi.fn(async () => false);
+    const report = await inspectInstructionDiagnostics({ inputs: [{ id: "fragment", path: "/installed/AGENTS.md",
+      content: "Paths refer to repository root /source/repository. Read [guide](docs/guide.md) and `roles/reviewer/AGENTS.md`." }], pathExists });
+    expect(pathExists).not.toHaveBeenCalled(); expect(report.findings).toEqual([]);
+    expect(report.unchecked).toContain("Relative references without an authoritative base are unchecked.");
+  });
+
+  it("still checks concrete absolute and home references without guessing a relative root", async () => {
+    const pathExists = vi.fn(async () => false);
+    const report = await inspectInstructionDiagnostics({ inputs: [{ id: "root", path: "/installed/AGENTS.md",
+      content: "See `/project/policy.md` and `~/rules.md`." }], pathExists, homeRoot: "/home/example" });
+    expect(pathExists).toHaveBeenCalledWith("/project/policy.md"); expect(pathExists).toHaveBeenCalledWith("/home/example/rules.md");
+    expect(report.findings).toHaveLength(2); expect(report.findings.every((finding) => finding.certain)).toBe(true);
+  });
+
+  it("keeps relative bases and encoded slash commands unchecked", async () => {
+    const pathExists = vi.fn(async () => false);
+    const report = await inspectInstructionDiagnostics({ inputs: [{ id: "root", path: "/project/AGENTS.md", referenceBase: "../other",
+      content: "[goal](/goal#section) [improve](/%73elf-improve) [guide](docs/guide.md)" }], pathExists });
+    expect(pathExists).not.toHaveBeenCalled(); expect(report.findings).toEqual([]);
+    expect(report.unchecked).toContain("Slash command mentions are not filesystem references.");
+    expect(report.unchecked).toContain("Relative references without an authoritative base are unchecked.");
+  });
+
 });

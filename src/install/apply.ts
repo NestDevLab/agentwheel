@@ -238,7 +238,7 @@ async function applyPlanTransactionally(
     const health = await measureInstructionHealth({ ...plan.instructionHealthContext,
       installationType: plan.installationType, targetRoot: plan.targetRoot,
       operations: plan.operations, transport });
-    if (health.budget.blocking) throw new Error(`Instruction budget exceeded: ${health.totalBytes} > ${health.budget.maxBytes} UTF-8 bytes.`);
+    if (health.budget.blocking) throw new Error(`Instruction budget exceeded: ${health.certainBytes} > ${health.budget.blockingBytes ?? health.budget.maxBytes} UTF-8 bytes.`);
     if (plan.instructionHealthContext.policy?.mode === "block" && plan.instructionHealth
       && health.contentHash !== plan.instructionHealth.contentHash) {
       throw new Error("Instruction inputs changed after planning; replan needed.");

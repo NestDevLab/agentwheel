@@ -2,7 +2,8 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { stateKeyFor } from "../src/install/paths.js";
 import { promisify } from "node:util";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { ensureCliBuild } from "./helpers/ensure-cli-build.js";
@@ -165,4 +166,61 @@ describe("instruction health doctor actions", () => {
     await expect(stat(f.env.AGENTWHEEL_MUTATION_STATE_ROOT)).rejects.toThrow();
   });
 
+  it("measures read-only despite inconsistent legacy graph digests without ownership or state repairs", async () => {
+    const f = await fixture();
+    for (const name of ["agentwheel", "second"]) {
+      await mkdir(join(f.source, "skills", name), { recursive: true, mode: 0o700 });
+      await writeFile(join(f.source, "skills", name, "SKILL.md"), `---\nname: ${name}\ndescription: Example.\n---\n# Example\n`);
+    }
+    await writeFile(join(f.source, "openpack.json"), JSON.stringify({ schemaVersion: 2, name: "doctor-state", version: "1.0.0", provides: [{ type: "skills", path: "skills" }] }));
+    f.config.packages = [{ name: "doctor-state", source: f.source, driver: "local", adapter: "codex", installationType: "local", mode: "pinned" }]; await f.save();
+    await exec(process.execPath, [cli, "--no-update-check", "install", "--adapter", "codex", "--installation-type", "local", "--target-root", f.project, "--json", "--yes"], { env: f.env });
+    const healthy = JSON.parse((await f.run([])).stdout); const input = join(f.root, "receipt.json");
+    await writeFile(input, JSON.stringify(healthy.receiptTemplate)); await f.run(["--quality-receipt", input, "--apply"]);
+    const metadata = join(f.project, ".agentwheel");
+    const graphPath = (await filesBelow(join(metadata, "locks"))).find((path) => path.endsWith(".graph-lock.json"))!;
+    const graphBytes = await readFile(graphPath, "utf8"), graph = JSON.parse(graphBytes);
+    const legacyGraphPath = join(dirname(graphPath), `${graph.canonical.targetFingerprint}.graph-lock.json`);
+    expect(legacyGraphPath).not.toBe(graphPath); await writeFile(legacyGraphPath, graphBytes); await rm(graphPath);
+    const name = (await readdir(metadata)).find((name) => name.endsWith(".install-manifest.json"))!;
+    const manifestPath = join(metadata, name), manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+    const oldKey = name.slice(0, -".install-manifest.json".length);
+    const legacyKey = stateKeyFor("codex", { installationType: "local", targetFingerprint: graph.canonical.targetFingerprint });
+    manifest.stateKey = legacyKey; manifest.entries[0].graphLockDigest = "a".repeat(64); manifest.entries[1].graphLockDigest = "b".repeat(64);
+    await writeFile(join(metadata, `${legacyKey}.install-manifest.json`), JSON.stringify(manifest)); await rm(manifestPath);
+    const sourceLock = join(metadata, `${oldKey}.source-lock.json`);
+    try { await writeFile(join(metadata, `${legacyKey}.source-lock.json`), await readFile(sourceLock)); await rm(sourceLock); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+    const before = await fileBytes(f.project);
+    const observed = JSON.parse((await f.run([])).stdout);
+    expect(observed.stateWarnings.join(" ")).toContain("inconsistent graph-lock digests");
+    expect(observed.instructionHealth).toMatchObject({ totalBytes: Buffer.byteLength("Runtime policy.\n"), coverage: "uncertain", contentHash: healthy.instructionHealth.contentHash, quality: { status: "incomplete" } });
+    expect(observed.qualityContext.complete).toBe(false); expect(observed.manifest).toBeNull();
+    expect(observed.skills.find((skill: { name: string }) => skill.name === "agentwheel")).toMatchObject({ managed: false, present: true, status: "present-unmanaged" });
+    for (const args of [["--remediate"], ["--quality-receipt", input], ["--quality-receipt", input, "--apply"]]) {
+      await expect(f.run(args)).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("inconsistent graph-lock digests") });
+    }
+    expect(await fileBytes(f.project)).toEqual(before);
+  });
+
+  it("does not reinterpret invalid adapter or workspace configuration as a state warning", async () => {
+    const f = await fixture(); const invalid = join(f.root, "invalid-adapter.json"); await writeFile(invalid, "{");
+    await expect(f.run(["--adapter-config", invalid])).rejects.toMatchObject({ code: 1, stdout: "" });
+    await writeFile(join(f.project, ".agentwheel/config.json"), JSON.stringify({ schemaVersion: 999 }));
+    await expect(f.run([])).rejects.toMatchObject({ code: 1, stdout: "" });
+  });
+
 });
+
+async function filesBelow(root: string): Promise<string[]> {
+  const files: string[] = [];
+  for (const entry of await readdir(root, { withFileTypes: true })) {
+    const path = join(root, entry.name);
+    if (entry.isDirectory()) files.push(...await filesBelow(path)); else if (entry.isFile()) files.push(path);
+  }
+  return files.sort();
+}
+async function fileBytes(root: string): Promise<Record<string, string>> {
+  const entries = await Promise.all((await filesBelow(root)).map(async (path) => [path, (await readFile(path)).toString("base64")]));
+  return Object.fromEntries(entries);
+}

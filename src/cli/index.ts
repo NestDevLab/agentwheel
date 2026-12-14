@@ -4480,6 +4480,13 @@ interface ResolvedCliTargetState {
   targetStateFilePreconditions: NonNullable<InstallPlan["targetStateFilePreconditions"]>;
 }
 
+class CliTargetStateObservationError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.name = "CliTargetStateObservationError";
+  }
+}
+
 async function resolveCliTargetState(
   target: RuntimeTarget,
   options: { installationType?: string; adapterConfig?: string; adapterModule?: string; allowAdapterCode?: boolean; recoverLegacyState?: boolean; warn?: (message: string) => void },
@@ -4496,28 +4503,34 @@ async function resolveCliTargetState(
     targetFingerprintParts(target, adapter, adapterOptions, installationType),
     targetIdentityContext(target, adapter, installationType),
   );
-  const [stableManifest, stableLock, stableSourceLock, ownership] = await Promise.all([
-    readInstallManifest(stable.installRoot, adapter.name, transport, stable),
-    pathExists(stableGraphLockPath).then((exists) => exists ? readGraphLock(stableGraphLockPath) : undefined),
-    readSourceLock(stable.installRoot, adapter.name, transport, stable),
-    resolveWorkspaceOwnershipScope(target.workspaceRoot, { fleetId: target.fleetId }),
-  ]);
+  const ownership = await resolveWorkspaceOwnershipScope(target.workspaceRoot, { fleetId: target.fleetId });
   const workspaceOwner = workspaceOwnerForRoot(ownership.root, ownership.fleetId);
-  const prior = await resolvePriorTargetState({
-    adapter: adapter.name,
-    installationType,
-    stateKey: stable.stateKey,
-    explicitStateKey: target.stateKey,
-    fleetId: target.fleetId,
-    installRoot: stable.installRoot,
-    workspaceOwner,
-    graphLockPath: stableGraphLockPath,
-    stableManifest,
-    stableLock,
-    transport,
-    recoverLegacyState: options.recoverLegacyState,
-    warn: options.warn,
-  });
+  let stableManifest: Awaited<ReturnType<typeof readInstallManifest>>;
+  let stableLock: Awaited<ReturnType<typeof readGraphLock>> | undefined;
+  let stableSourceLock: Awaited<ReturnType<typeof readSourceLock>>;
+  let prior: Awaited<ReturnType<typeof resolvePriorTargetState>>;
+  try {
+    [stableManifest, stableLock, stableSourceLock] = await Promise.all([
+      readInstallManifest(stable.installRoot, adapter.name, transport, stable),
+      pathExists(stableGraphLockPath).then((exists) => exists ? readGraphLock(stableGraphLockPath) : undefined),
+      readSourceLock(stable.installRoot, adapter.name, transport, stable),
+    ]);
+    prior = await resolvePriorTargetState({
+      adapter: adapter.name,
+      installationType,
+      stateKey: stable.stateKey,
+      explicitStateKey: target.stateKey,
+      fleetId: target.fleetId,
+      installRoot: stable.installRoot,
+      workspaceOwner,
+      graphLockPath: stableGraphLockPath,
+      stableManifest,
+      stableLock,
+      transport,
+      recoverLegacyState: options.recoverLegacyState,
+      warn: options.warn,
+    });
+  } catch (error) { throw new CliTargetStateObservationError(error); }
   return {
     targetFingerprint: stable.targetFingerprint,
     adapter,
@@ -5180,7 +5193,15 @@ async function printDoctor(
   const adapter = await resolveAdapterForTarget(target, adapterOptions);
   const installationType = options.installationType ?? target.installationType ?? resolveInstallationTypeForArtifacts(adapter, adapter.targets.skills ? ["skills"] : ["instructions"]);
   const targetMapping = targetMappingForArtifact(adapter, "skills", installationType);
-  const state = await resolveCliTargetState(target, { ...options, installationType });
+  const stateWarnings: string[] = [];
+  let state: Pick<ResolvedCliTargetState, "installRoot" | "targetFingerprint" | "manifest">;
+  try { state = await resolveCliTargetState(target, { ...options, installationType }); }
+  catch (error) {
+    if (!(error instanceof CliTargetStateObservationError) || options.apply || options.qualityReceipt || options.remediate) throw error;
+    const stable = installStateForTarget(target, adapter, adapterOptions, installationType);
+    state = { installRoot: stable.installRoot, targetFingerprint: stable.targetFingerprint };
+    stateWarnings.push(`Runtime management state is unverified: ${error instanceof Error ? error.message : String(error)}. No ownership assertions or state repairs were made.`);
+  }
   const manifest = state.manifest;
   const transport = transportForTarget(target);
   const requestedSkills = doctorSkillRequests(target, options);
@@ -5215,7 +5236,7 @@ async function printDoctor(
 
   const healthConfig = await readMergedWorkspaceConfig(target.workspaceRoot);
   const instructionHealth = await measureInstructionHealth({ adapter, installationType,
-    targetRoot: state.installRoot, transport,
+    targetRoot: state.installRoot, transport, stateUncertainties: stateWarnings,
     targetFingerprint: state.targetFingerprint, quality: healthConfig.schemaVersion === 4 ? healthConfig.instructionHealth?.quality : undefined,
     remoteLinks: healthConfig.schemaVersion === 4 ? healthConfig.instructionHealth?.diagnostics?.remoteLinks : undefined,
     policy: healthConfig.schemaVersion === 4 ? healthConfig.instructionHealth?.runtimes[adapter.name] : undefined });
@@ -5257,6 +5278,7 @@ async function printDoctor(
   }
   const report = {
     instructionHealth,
+    stateWarnings,
     qualityContext,
     receiptTemplate: { schemaVersion: 1, adapter: qualityContext.adapter, installationType,
       targetFingerprint: state.targetFingerprint, contentHash: instructionHealth.contentHash,

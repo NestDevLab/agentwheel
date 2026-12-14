@@ -7,7 +7,7 @@ import { parse as parseToml } from "smol-toml";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 import type { AdapterConfig } from "../model/adapter.js";
-import type { InstructionBudget } from "../model/workspace.js";
+import { instructionBudgetLimits, type InstructionBudget } from "../model/workspace.js";
 import type { InstallOperation, InstallPlan } from "../install/plan.js";
 import { managedInstructionSelector, removeManagedBlockFromContent, renderManagedInstructionBlock, upsertManagedInstructionBlock } from "../install/instructions-block.js";
 import type { TargetTransport } from "../transport/types.js";
@@ -24,7 +24,7 @@ export const instructionHealthReportSchema = z.object({
   coverage: z.enum(["complete", "uncertain"]),
   uncertainties: z.array(z.string()), exclusions: z.array(z.string()),
   sources: z.array(z.object({ path: z.string(), source: z.string(), loading: z.enum(["always", "conditional", "unknown"]), occurrence: z.number().int(), bytes: z.number().int().nonnegative(), hash: z.string() })),
-  budget: z.object({ mode: z.enum(["off", "warn", "block"]), maxBytes: z.number().optional(), exceeded: z.boolean(), blocking: z.boolean() }),
+  budget: z.object({ mode: z.enum(["off", "warn", "block"]), maxBytes: z.number().optional(), warningBytes: z.number().optional(), blockingBytes: z.number().optional(), exceeded: z.boolean(), blocking: z.boolean() }),
 });
 export type InstructionHealthReport = z.infer<typeof instructionHealthReportSchema>;
 export interface InstructionHealthOptions {
@@ -35,6 +35,7 @@ export interface InstructionHealthOptions {
   transport: TargetTransport;
   operations?: InstallOperation[];
   policy?: InstructionBudget;
+  stateUncertainties?: string[];
   quality?: { maxAgeDays: number };
   targetFingerprint?: string;
   remoteLinks?: RemoteLinkPolicy;
@@ -45,7 +46,7 @@ const digest = (text: string) => createHash("sha256").update(text).digest("hex")
 /** Read-only observation. Source files are local staging inputs; destinations always use transport. */
 export async function measureInstructionHealth(options: InstructionHealthOptions): Promise<InstructionHealthReport> {
   const { adapter, installationType, targetRoot, transport, operations } = options;
-  const uncertainties = new Set<string>();
+  const uncertainties = new Set<string>(options.stateUncertainties ?? []);
   const exclusions = new Set<string>();
   const candidates = new Map<string, string | undefined>();
   const uncertainCandidates = new Set<string>();
@@ -318,7 +319,8 @@ export async function measureInstructionHealth(options: InstructionHealthOptions
   const unknownBytes = loaded.reduce((sum, [, text, loading]) => sum + (loading === "unknown" ? Buffer.byteLength(text, "utf8") : 0), 0);
   const mode = options.policy?.mode ?? "off";
   const maxBytes = options.policy?.maxBytes;
-  const exceeded = mode !== "off" && maxBytes !== undefined && totalBytes > maxBytes;
+  const { warningBytes, blockingBytes } = instructionBudgetLimits(options.policy);
+  const exceeded = mode !== "off" && warningBytes !== undefined && totalBytes > warningBytes;
   const coverage = uncertainties.size ? "uncertain" : "complete";
   const contentHash = digest(JSON.stringify([adapter.name, installationType, targetRoot, loaded, [...nativeConfiguration].sort(([a], [b]) => a.localeCompare(b))]));
   const runtimeReadLimit = adapter.name === "codex" ? { label: "Codex project documents", maxBytes: codexReadLimit,
@@ -352,14 +354,17 @@ export async function measureInstructionHealth(options: InstructionHealthOptions
     runtime: adapter.name, installationType, targetRoot, observation: operations ? "candidate" : "installed",
     totalBytes, conditionalBytes, unknownBytes, certainBytes, contentHash,
     coverage, uncertainties: [...uncertainties].sort(), exclusions: [...exclusions].sort(), sources,
-    budget: { mode, maxBytes, exceeded, blocking: mode === "block" && maxBytes !== undefined && certainBytes > maxBytes },
+    budget: { mode, maxBytes, warningBytes, blockingBytes, exceeded, blocking: mode === "block" && blockingBytes !== undefined && certainBytes > blockingBytes },
   };
 }
 
 export function formatInstructionHealth(report: InstructionHealthReport): string {
   const budget = report.budget;
   const verdict = budget.blocking ? "BLOCK" : budget.exceeded || report.coverage === "uncertain" || report.diagnostics.findings.length > 0 || report.quality?.warning ? "WARN" : "PASS";
-  const lines = [`Instructions: ${report.totalBytes} physical UTF-8 bytes; ${report.certainBytes} certain loaded bytes; ${report.conditionalBytes} conditional bytes; ${report.unknownBytes} unknown bytes; ${report.coverage}; ${verdict}; budget ${budget.mode}${budget.maxBytes === undefined ? "" : ` ${budget.maxBytes} bytes`}; hash ${report.contentHash}`];
+  const limits = budget.maxBytes === undefined
+    ? `${budget.warningBytes === undefined ? "" : `; warning ${budget.warningBytes} bytes`}${budget.blockingBytes === undefined ? "" : `; blocking ${budget.blockingBytes} bytes`}`
+    : ` ${budget.maxBytes} bytes${budget.warningBytes === budget.maxBytes && budget.blockingBytes === budget.maxBytes ? "" : `; warning ${budget.warningBytes ?? "off"}; blocking ${budget.blockingBytes ?? "off"}`}`;
+  const lines = [`Instructions: ${report.totalBytes} physical UTF-8 bytes; ${report.certainBytes} certain loaded bytes; ${report.conditionalBytes} conditional bytes; ${report.unknownBytes} unknown bytes; ${report.coverage}; ${verdict}; budget ${budget.mode}${limits}; hash ${report.contentHash}`];
   for (const source of report.sources) lines.push(`  ${source.bytes} bytes ${source.path} [${source.source}; ${source.loading}] occurrence ${source.occurrence}`);
   for (const item of report.uncertainties) lines.push(`  Uncertain: ${item}`);
   for (const item of report.exclusions) lines.push(`  Excluded: ${item}`);

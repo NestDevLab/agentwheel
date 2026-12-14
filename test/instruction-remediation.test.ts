@@ -73,10 +73,13 @@ describe("source-only instruction remediation", () => {
     let claims = 0;
     const claim = f.journal.claim;
     f.journal.claim = async (...args) => { const result = await claim(...args); if (result.claimed) claims++; return result; };
-    const [result, concurrent] = await Promise.all([
+    const results = await Promise.all([
       executeInstructionRemediation(f.policy, f.source, f.journal),
       executeInstructionRemediation(f.policy, f.source, f.journal),
     ]);
+    expect(results.filter(result => result.status === "pr-created")).toHaveLength(1);
+    const result = results.find(result => result.status === "pr-created")!;
+    const concurrent = results.find(candidate => candidate !== result)!;
     expect(claims).toBe(1);
     expect(concurrent.operationId).toBe(result.operationId);
     expect(result.status).toBe("pr-created");

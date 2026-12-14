@@ -1,5 +1,5 @@
 import { inspectInstructionDiagnostics, instructionDiagnosticsSchema, type InstructionTextInput, type RemoteLinkPolicy } from "./diagnostics.js";
-import { readInstructionQuality, instructionQualityReceiptPath, instructionQualityReportSchema, type InstructionQualityContext } from "./quality.js";
+import { readInstructionQuality, resolveInstructionQualityStorage, instructionQualityReceiptPath, instructionQualityReportSchema, type InstructionQualityContext } from "./quality.js";
 import { createHash } from "node:crypto";
 import { readFile, realpath } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
@@ -36,7 +36,8 @@ export interface InstructionHealthOptions {
   operations?: InstallOperation[];
   policy?: InstructionBudget;
   stateUncertainties?: string[];
-  quality?: { maxAgeDays: number };
+  quality?: { maxAgeDays: number; storage?: "target" | "workspace" };
+  workspaceRoot?: string;
   targetFingerprint?: string;
   remoteLinks?: RemoteLinkPolicy;
   onText?: (input: InstructionTextInput) => void;
@@ -335,8 +336,9 @@ export async function measureInstructionHealth(options: InstructionHealthOptions
   if (options.targetFingerprint) {
     const context = { adapter: adapter.name, installationType, targetFingerprint: options.targetFingerprint, contentHash, complete: coverage === "complete" };
     try {
-      if (options.quality || await transport.pathExists(instructionQualityReceiptPath(join(targetRoot, ".agentwheel"), context))) {
-        quality = await readInstructionQuality(transport, join(targetRoot, ".agentwheel"), context, options.quality?.maxAgeDays ?? 30);
+      const storage = resolveInstructionQualityStorage(transport, targetRoot, options.quality, options.workspaceRoot);
+      if (options.quality || await storage.transport.pathExists(instructionQualityReceiptPath(storage.stateRoot, context))) {
+        quality = await readInstructionQuality(storage.transport, storage.stateRoot, context, options.quality?.maxAgeDays ?? 30);
       }
     } catch { quality = { status: "invalid" as const, warning: "Stored instruction quality evidence could not be observed." }; }
   } else if (options.quality) quality = { status: "incomplete" as const, warning: "Target identity is unavailable for instruction quality evidence." };

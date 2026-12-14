@@ -131,7 +131,7 @@ export interface InstallPlan {
   operations: InstallOperation[];
   hasBlockingChanges: boolean;
   instructionHealth?: InstructionHealthReport;
-  instructionHealthContext?: { adapter: AdapterConfig; policy?: InstructionBudget; quality?: { maxAgeDays: number }; remoteLinks?: RemoteLinkPolicy; targetFingerprint?: string };
+  instructionHealthContext?: { adapter: AdapterConfig; policy?: InstructionBudget; quality?: { maxAgeDays: number; storage?: "target" | "workspace" }; workspaceRoot?: string; remoteLinks?: RemoteLinkPolicy; targetFingerprint?: string };
   baseRevision: string | null;
   runtimeStateRevision?: string;
   stateMigration?: InstallStateMigration;
@@ -148,7 +148,8 @@ export interface InstallPlan {
 
 export interface CombinedInstallPlanOptions {
   instructionBudget?: InstructionBudget;
-  instructionQuality?: { maxAgeDays: number };
+  instructionQuality?: { maxAgeDays: number; storage?: "target" | "workspace" };
+  instructionWorkspaceRoot?: string;
   instructionRemoteLinks?: RemoteLinkPolicy;
   targetFingerprint?: string;
   baseRevision?: string | null;
@@ -608,10 +609,10 @@ async function createPlanFromOperations(
   if (options.runtimeStateRevision && runtimeStateRevision !== options.runtimeStateRevision) {
     throw new Error("Runtime manifest inventory changed during planning; replan needed.");
   }
-  const instructionHealth = await measureInstructionHealth({ adapter, installationType, targetRoot, transport, operations, policy: options.instructionBudget, quality: options.instructionQuality, remoteLinks: options.instructionRemoteLinks, targetFingerprint: options.targetFingerprint });
+  const instructionHealth = await measureInstructionHealth({ adapter, installationType, targetRoot, transport, operations, policy: options.instructionBudget, quality: options.instructionQuality, workspaceRoot: options.instructionWorkspaceRoot, remoteLinks: options.instructionRemoteLinks, targetFingerprint: options.targetFingerprint });
   return {
     instructionHealth,
-    instructionHealthContext: { adapter, policy: options.instructionBudget, quality: options.instructionQuality, remoteLinks: options.instructionRemoteLinks, targetFingerprint: options.targetFingerprint },
+    instructionHealthContext: { adapter, policy: options.instructionBudget, quality: options.instructionQuality, workspaceRoot: options.instructionWorkspaceRoot, remoteLinks: options.instructionRemoteLinks, targetFingerprint: options.targetFingerprint },
     adapter: adapter.name,
     installationType: options.installationType ?? defaultInstallationType,
     stateKey: options.stateKey,

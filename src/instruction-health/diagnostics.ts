@@ -38,15 +38,15 @@ export async function inspectInstructionDiagnostics(options: InstructionDiagnost
     // paragraphs remain exact text matches, not a recommendation to delete policy.
     const text = input.content.replace(/<!--[^]*?-->/gu, "")
       .replace(/^\s*(`{3,}|~{3,})[^\n]*\n[^]*?^\s*\1\s*$/gmu, "");
-    for (const paragraph of text.split(/\r?\n\s*\r?\n/gu)) {
-      const block = paragraph.trim();
+    for (const block of input.content.split(/\r?\n\s*\r?\n/gu)) {
       if (block.length < 40) continue;
       const sources = paragraphs.get(block) ?? new Set<string>();
       sources.add(input.id);
       paragraphs.set(block, sources);
     }
     const references = new Set<string>();
-    for (const match of text.matchAll(/!?\[[^\]\n]*\]\(<?([^\s)>]+)>?(?:\s+"[^"]*")?\)/gu)) references.add(match[1]!);
+    const outsideCode = text.replace(/(`+)[^]*?\1(?!`)/gu, "");
+    for (const match of outsideCode.matchAll(/!?\[[^\]\n]*\]\(<?([^\s)>]+)>?(?:\s+"[^"]*")?\)/gu)) references.add(match[1]!);
     for (const match of text.matchAll(/`((?:\.{1,2}\/|~\/|\/)[^`\n]+|[^`\s]+\.(?:md|json|jsonc|toml|ya?ml))`/gu)) {
       if (!/\s/u.test(match[1]!)) references.add(match[1]!);
     }
@@ -76,11 +76,11 @@ export async function inspectInstructionDiagnostics(options: InstructionDiagnost
       if (!paths.get(path)) findings.push({ code: "missing-reference", severity: "warning", sources: [input.id], detail: `Missing local reference: ${path}`, certain: input.certain !== false });
     }
     const skills = new Set<string>();
-    for (const match of text.matchAll(/(?:\bskill\s+`([a-z\d][a-z\d._:-]*)`|\$([a-z][a-z\d._:-]*)|\bskills\/([a-z\d][a-z\d._:-]*))/giu)) {
-      const skill = (match[1] ?? match[2] ?? match[3]!).replace(/[.:]+$/u, "");
-      if (match[2] && /^[A-Z][A-Z\d_]*$/u.test(skill)) continue; // Conventional environment variables.
+    for (const match of text.matchAll(/(?:\bskill\s+`([a-z\d][a-z\d._:-]*)`|\bskills\/([a-z\d][a-z\d._:-]*))/giu)) {
+      const skill = (match[1] ?? match[2]!).replace(/[.:]+$/u, "");
       skills.add(skill);
     }
+    if (/\$[a-z_]/iu.test(text)) unchecked.add("Dollar expressions may be shell variables or skills; ambiguous names are not checked.");
     for (const skill of skills) {
       if (!options.installedSkills || !options.skillsComplete) {
         unchecked.add("Skill availability is incomplete; absence cannot be verified."); continue;

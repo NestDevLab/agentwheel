@@ -26,14 +26,32 @@ describe("deterministic instruction diagnostics", () => {
       content: "[guide](guide.md) `~/policy.md` Use skill `review` and $build." }],
       pathExists: async () => { throw new Error("unavailable"); }, installedSkills: new Set(), skillsComplete: false });
     expect(report.findings).toEqual([]);
-    expect(report.unchecked.length).toBe(3);
+    expect(report.unchecked.length).toBe(4);
   });
 
   it("checks explicitly named skills only against a complete installed inventory", async () => {
     const report = await inspectInstructionDiagnostics({ inputs: [{ id: "root", path: "/project/root.md",
-      content: "Use skill `review` and $build. ```not a skill```\n\n```sh\n$hidden\n```" }],
+      content: "Use skill `review` and skill `build`. ```not a skill```\n\n```sh\n$hidden\n```" }],
       pathExists: async () => true, installedSkills: new Set(["review"]), skillsComplete: true });
     expect(report.findings).toEqual([expect.objectContaining({ code: "missing-skill", detail: "Explicitly referenced skill is not installed: build" })]);
+  });
+
+  it("does not mistake variables or literal Markdown examples for certain missing resources", async () => {
+    const report = await inspectInstructionDiagnostics({ inputs: [{ id: "root", path: "/project/root.md",
+      content: "Run `echo $project_root`. Example: `[guide](missing.md)` and ``[other](also-missing.md)``." }],
+      pathExists: async () => false, installedSkills: new Set(), skillsComplete: true });
+    expect(report.findings).toEqual([]);
+    expect(report.unchecked).toContain("Dollar expressions may be shell variables or skills; ambiguous names are not checked.");
+  });
+
+  it("compares exact raw paragraphs without removing comments or surrounding whitespace", async () => {
+    const content = "Keep the release checklist current and verify every required check before delivery.";
+    const report = await inspectInstructionDiagnostics({ inputs: [
+      { id: "one", path: "/project/one.md", content },
+      { id: "two", path: "/project/two.md", content: ` ${content}` },
+      { id: "three", path: "/project/three.md", content: `<!-- note -->${content}` },
+    ], pathExists: async () => true });
+    expect(report.findings).toEqual([]);
   });
 
   it("keeps a native read limit separate from an arbitrary local readability budget", async () => {

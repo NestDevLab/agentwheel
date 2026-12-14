@@ -394,6 +394,9 @@ async function resolveGraphSources<T>(
           },
         )
       : await createCombinedInstallPlan(desiredArtifacts, options.adapter, options.targetRoot, manifest, transport, {
+          targetFingerprint,
+          instructionRemoteLinks: workspaceConfig.schemaVersion === 4 ? workspaceConfig.instructionHealth?.diagnostics?.remoteLinks : undefined,
+          instructionQuality: workspaceConfig.schemaVersion === 4 ? workspaceConfig.instructionHealth?.quality : undefined,
           instructionBudget: workspaceConfig.schemaVersion === 4 ? workspaceConfig.instructionHealth?.runtimes[options.adapter.name] : undefined,
           baseRevision: manifest?.revision ?? null,
           graphLockDigest,

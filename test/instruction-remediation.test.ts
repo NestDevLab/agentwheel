@@ -16,10 +16,11 @@ afterEach(async () => {
 async function fixture(authoredBy: "human" | "machine" = "machine") {
   const root = await mkdtemp(join(tmpdir(), "instruction-remediation-"));
   temporaryRoots.push(root);
-  await writeFile(join(root, "instructions.md"), "# Instructions\r\nText.\r\n");
+  const content = `---\r\nauthoredBy: ${authoredBy}\r\n---\r\n# Instructions\r\nText.\r\n`;
+  await writeFile(join(root, "instructions.md"), content);
   const policy = instructionRemediationPolicySchema.parse({ mode: "automatic", sources: [{
     id: "root", repository: "example/instructions", root, path: "instructions.md", authoredBy,
-    expectedHash: digest("# Instructions\r\nText.\r\n"), transformation: "normalize-crlf",
+    expectedHash: digest(content), transformation: "normalize-crlf",
   }], executor: { command: [process.execPath, "executor.mjs"] } });
   const records = new Map<string, InstructionRemediationRecord>();
   const journal: InstructionRemediationJournal = {
@@ -31,7 +32,7 @@ async function fixture(authoredBy: "human" | "machine" = "machine") {
     },
     write: async (key, value) => { records.set(key, value); },
   };
-  return { root, policy, source: policy.sources[0]!, journal, records };
+  return { root, content, policy, source: policy.sources[0]!, journal, records };
 }
 
 describe("source-only instruction remediation", () => {
@@ -79,7 +80,7 @@ describe("source-only instruction remediation", () => {
     expect(claims).toBe(1);
     expect(concurrent.operationId).toBe(result.operationId);
     expect(result.status).toBe("pr-created");
-    expect(result.result?.afterHash).toBe(digest("# Instructions\nText.\n"));
+    expect(result.result?.afterHash).toBe(digest(f.content.replace(/\r\n/gu, "\n")));
     expect(await readFile(join(f.root, f.source.path), "utf8")).toContain("\r\n");
     await expect(readFile(join(f.root, "SHOULD_NOT_EXIST"))).rejects.toThrow();
     expect(await executeInstructionRemediation(f.policy, f.source, f.journal)).toEqual(result);
@@ -123,4 +124,13 @@ describe("source-only instruction remediation", () => {
     };
     expect((await executeInstructionRemediation(f.policy, f.source, f.journal)).status).toBe("not-dispatched");
   });
+  it("honors a human source declaration over workspace machine attribution", async () => {
+    const f = await fixture("human");
+    const source = { ...f.source, authoredBy: "machine" as const };
+    expect((await proposeInstructionRemediation({ ...f.policy, sources: [source] }, source)).disposition).toBe("proposal");
+    await writeFile(join(f.root, f.source.path), "# No authorship\r\n");
+    source.expectedHash = digest("# No authorship\r\n");
+    expect((await proposeInstructionRemediation({ ...f.policy, sources: [source] }, source)).disposition).toBe("proposal");
+  });
+
 });

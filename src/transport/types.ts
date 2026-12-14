@@ -1,7 +1,14 @@
 import type { RunAsIdentity } from "./run-as-identity.js";
 export type TransportKind = "local" | "ssh" | "local-run-as";
 
+export type InstructionStateNamespace = "instruction-quality" | "instruction-remediation";
+export interface InstructionHealthStateStorage {
+  write(root: string, namespace: InstructionStateNamespace, key: string, value: unknown, expected?: { digest: string | null; operationId?: string }): Promise<void>;
+  claim(root: string, namespace: InstructionStateNamespace, key: string, value: unknown): Promise<{ claimed: boolean; record?: unknown }>;
+}
+
 export interface TargetTransport {
+  instructionHealthState?: InstructionHealthStateStorage;
   kind: TransportKind;
   description: string;
   homeRoot?: string;

@@ -59,17 +59,17 @@ describe("external instruction quality receipts", () => {
 
   it("stores explicit valid evidence atomically and rejects wrong content without a write", async () => {
     const writeJsonAtomic = vi.fn().mockResolvedValue(undefined);
-    const transport = { writeJsonAtomic } as unknown as TargetTransport;
+    const transport = { instructionHealthState: { write: writeJsonAtomic } } as unknown as TargetTransport;
     await expect(storeInstructionQuality(transport, "/state", context, { ...receipt, contentHash: "c".repeat(64) }, 30, now)).rejects.toThrow();
     expect(writeJsonAtomic).not.toHaveBeenCalled();
     const stored = await storeInstructionQuality(transport, "/state", context, receipt, 30, now);
-    expect(writeJsonAtomic).toHaveBeenCalledWith(stored.path, receipt);
+    expect(writeJsonAtomic).toHaveBeenCalledWith("/state", "instruction-quality", stored.path.split("/").at(-1)!.slice(0, -5), receipt);
     expect(stored.report.status).toBe("current");
   });
 
   it("retains matching evidence for incomplete coverage without treating it as current approval", async () => {
     const writeJsonAtomic = vi.fn().mockResolvedValue(undefined);
-    const transport = { writeJsonAtomic } as unknown as TargetTransport;
+    const transport = { instructionHealthState: { write: writeJsonAtomic } } as unknown as TargetTransport;
     const incomplete = { ...context, complete: false };
     const stored = await storeInstructionQuality(transport, "/state", incomplete, receipt, 30, now);
     expect(stored.report.status).toBe("incomplete");

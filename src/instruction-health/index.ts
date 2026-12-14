@@ -1,3 +1,5 @@
+import { inspectInstructionDiagnostics, instructionDiagnosticsSchema, type InstructionTextInput, type RemoteLinkPolicy } from "./diagnostics.js";
+import { readInstructionQuality, instructionQualityReceiptPath, instructionQualityReportSchema, type InstructionQualityContext } from "./quality.js";
 import { createHash } from "node:crypto";
 import { readFile, realpath } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
@@ -11,6 +13,10 @@ import { managedInstructionSelector, removeManagedBlockFromContent, renderManage
 import type { TargetTransport } from "../transport/types.js";
 
 export const instructionHealthReportSchema = z.object({
+  protectedPaths: z.array(z.string()),
+  diagnostics: instructionDiagnosticsSchema,
+  quality: instructionQualityReportSchema.optional(),
+  runtimeReadLimit: z.object({ label: z.string(), maxBytes: z.number(), measuredBytes: z.number(), certain: z.boolean() }).optional(),
   runtime: z.string(), installationType: z.string(), targetRoot: z.string(),
   observation: z.enum(["candidate", "installed"]),
   totalBytes: z.number().int().nonnegative(), conditionalBytes: z.number().int().nonnegative(), unknownBytes: z.number().int().nonnegative(), certainBytes: z.number().int().nonnegative(), contentHash: z.string(),
@@ -28,6 +34,10 @@ export interface InstructionHealthOptions {
   transport: TargetTransport;
   operations?: InstallOperation[];
   policy?: InstructionBudget;
+  quality?: { maxAgeDays: number };
+  targetFingerprint?: string;
+  remoteLinks?: RemoteLinkPolicy;
+  onText?: (input: InstructionTextInput) => void;
 }
 const digest = (text: string) => createHash("sha256").update(text).digest("hex");
 
@@ -41,6 +51,8 @@ export async function measureInstructionHealth(options: InstructionHealthOptions
   const cache = new Map<string, string | undefined>();
   const nativeConfiguration = new Map<string, string | undefined>();
   const sources: InstructionHealthReport["sources"] = [];
+  const textInputs: InstructionTextInput[] = [];
+  let codexHomeRoot: string | undefined;
   type Loading = "always" | "conditional" | "unknown";
   const loaded: [string, string, Loading][] = [];
   const conditionalPaths = new Set<string>();
@@ -86,7 +98,12 @@ export async function measureInstructionHealth(options: InstructionHealthOptions
       if (end && stack.pop() !== end[1]) uncertainties.add(`Malformed composition markers: ${path}`);
     }
     if (stack.length) uncertainties.add(`Unclosed composition markers: ${path}`);
-    for (const [source, text] of chunks) sources.push({ path, source, loading, occurrence, bytes: Buffer.byteLength(text, "utf8"), hash: digest(text) });
+    for (const [source, text] of chunks) {
+      sources.push({ path, source, loading, occurrence, bytes: Buffer.byteLength(text, "utf8"), hash: digest(text) });
+      textInputs.push({ id: `${path}#${occurrence}:${source}`, path,
+        content: text.replace(/^<!-- (?:BEGIN|END) openpack:include[^\n]*-->(?:\r?\n|$)/gmu, ""),
+        certain: loading === "always" && !uncertainNativeSettings });
+    }
   };
   const load = async (path: string, chain: string[] = [], loading: Loading = "always") => {
     if (conditionalPaths.has(path)) loading = "conditional";
@@ -143,6 +160,7 @@ export async function measureInstructionHealth(options: InstructionHealthOptions
     while (true) { ancestors.unshift(at); const parent = dirname(at); if (at === parent) break; at = parent; }
     if (!home) uncertainties.add("Target home is unknown; user instructions were not observed.");
   } else if (installationType !== "user") uncertainties.add("Nonstandard installation type: native discovery scope is unknown.");
+  let nativeProjectRoots = [...ancestors];
   const ruleDirs = new Set<string>();
   if (adapter.programmatic) uncertainties.add("Programmatic adapter may load additional instructions.");
   if (transport.kind === "ssh" && adapter.name === "claude") uncertainties.add("Transport rule listings do not attest complete directory coverage.");
@@ -152,6 +170,7 @@ export async function measureInstructionHealth(options: InstructionHealthOptions
     let rootMarkers = [".git"];
     const codexHome = transport.kind === "local" && process.env.CODEX_HOME
       ? process.env.CODEX_HOME : home ? join(home, ".codex") : undefined;
+    codexHomeRoot = codexHome;
     if (codexHome) {
       for (const name of ["AGENTS.override.md", "AGENTS.md"]) {
         const path = join(codexHome, name);
@@ -178,7 +197,8 @@ export async function measureInstructionHealth(options: InstructionHealthOptions
         uncertainties.add(`Codex project boundary could not be observed: ${ancestors[index]}`);
       }
     }
-    for (const dir of ancestors.slice(Math.max(0, projectRootIndex))) {
+    nativeProjectRoots = ancestors.slice(Math.max(0, projectRootIndex));
+    for (const dir of nativeProjectRoots) {
       const projectConfig = await textAt(join(dir, ".codex/config.toml"));
       if (projectConfig && /project_doc_|project_root_markers/u.test(projectConfig)) {
         uncertainNativeSettings = true;
@@ -273,18 +293,49 @@ export async function measureInstructionHealth(options: InstructionHealthOptions
     && !(instructionMapping?.enabled && !["AGENTS.md", ".codex/AGENTS.md", "CLAUDE.md", ".claude/CLAUDE.md"].includes(instructionMapping.dest));
   const effectiveCertainBytes = nativeCertain ? loaded.reduce((sum, [path, text, loading]) => sum +
     (loading !== "always" || uncertainCandidates.has(path) ? 0 : Buffer.byteLength(adapter.name === "claude" ? effectiveClaudeText(text, rulePaths.has(path)) : text, "utf8")), 0) : 0;
-  const certainBytes = adapter.name === "codex" ? Math.min(effectiveCertainBytes, codexReadLimit) : effectiveCertainBytes;
+  const codexProjectBytes = loaded.reduce((sum, [path, text, loading]) => sum + (loading === "always" && (!codexHomeRoot || !inside(codexHomeRoot, path)) ? Buffer.byteLength(text) : 0), 0);
+  const globalCertainBytes = nativeCertain && adapter.name === "codex" && codexHomeRoot
+    ? loaded.reduce((sum, [path, text, loading]) => sum + (loading === "always" && inside(codexHomeRoot!, path) && !uncertainCandidates.has(path) ? Buffer.byteLength(text) : 0), 0) : 0;
+  const projectCertainLimit = codexProjectBytes > codexReadLimit ? Math.max(0, codexReadLimit - 3) : codexReadLimit;
+  const certainBytes = adapter.name === "codex" ? globalCertainBytes + Math.min(effectiveCertainBytes - globalCertainBytes, projectCertainLimit) : effectiveCertainBytes;
   const totalBytes = loaded.reduce((sum, [, text, loading]) => sum + (loading === "always" ? Buffer.byteLength(text, "utf8") : 0), 0);
-  if (adapter.name === "codex" && totalBytes > codexReadLimit) uncertainties.add(`Codex project document read limit may truncate observed physical inputs: ${codexReadLimit} bytes.`);
+  if (adapter.name === "codex" && codexProjectBytes > codexReadLimit) uncertainties.add(`Codex project document read limit may truncate observed physical inputs: ${codexReadLimit} bytes.`);
   const conditionalBytes = loaded.reduce((sum, [, text, loading]) => sum + (loading === "conditional" ? Buffer.byteLength(text, "utf8") : 0), 0);
   const unknownBytes = loaded.reduce((sum, [, text, loading]) => sum + (loading === "unknown" ? Buffer.byteLength(text, "utf8") : 0), 0);
   const mode = options.policy?.mode ?? "off";
   const maxBytes = options.policy?.maxBytes;
   const exceeded = mode !== "off" && maxBytes !== undefined && totalBytes > maxBytes;
   const coverage = uncertainties.size ? "uncertain" : "complete";
+  const contentHash = digest(JSON.stringify([adapter.name, installationType, targetRoot, loaded, [...nativeConfiguration].sort(([a], [b]) => a.localeCompare(b))]));
+  const runtimeReadLimit = adapter.name === "codex" ? { label: "Codex project documents", maxBytes: codexReadLimit,
+    measuredBytes: codexProjectBytes,
+    certain: !uncertainNativeSettings } : undefined;
+  const inventory = await instructionSkillInventory(options, home, nativeProjectRoots, codexHomeRoot);
+  for (const input of textInputs) options.onText?.(input);
+  const diagnostics = await inspectInstructionDiagnostics({ inputs: textInputs,
+    pathExists: (path) => candidates.has(path) ? Promise.resolve(candidates.get(path) !== undefined) : transport.pathExists(path),
+    remoteLinks: options.remoteLinks, installedSkills: inventory.skills, skillsComplete: inventory.complete && !uncertainNativeSettings, homeRoot: home, runtimeReadLimit });
+  let quality;
+  if (options.targetFingerprint) {
+    const context = { adapter: adapter.name, installationType, targetFingerprint: options.targetFingerprint, contentHash, complete: coverage === "complete" };
+    try {
+      if (options.quality || await transport.pathExists(instructionQualityReceiptPath(join(targetRoot, ".agentwheel"), context))) {
+        quality = await readInstructionQuality(transport, join(targetRoot, ".agentwheel"), context, options.quality?.maxAgeDays ?? 30);
+      }
+    } catch { quality = { status: "invalid" as const, warning: "Stored instruction quality evidence could not be observed." }; }
+  } else if (options.quality) quality = { status: "incomplete" as const, warning: "Target identity is unavailable for instruction quality evidence." };
+  const protectedPaths = new Set([...roots, ...ruleDirs, ...candidates.keys(), ...sources.map((source) => source.path)]);
+  for (const type of ["instructions", "rules", "skills"] as const) {
+    const current = adapter.targets[type]?.[installationType];
+    if (current?.enabled) protectedPaths.add(join(targetRoot, current.dest));
+    const user = adapter.targets[type]?.user;
+    if (home && user?.enabled) protectedPaths.add(join(home, user.dest));
+  }
   return {
+    protectedPaths: [...protectedPaths].sort(),
+    diagnostics, quality, runtimeReadLimit,
     runtime: adapter.name, installationType, targetRoot, observation: operations ? "candidate" : "installed",
-    totalBytes, conditionalBytes, unknownBytes, certainBytes, contentHash: digest(JSON.stringify([adapter.name, installationType, targetRoot, loaded, [...nativeConfiguration].sort(([a], [b]) => a.localeCompare(b))])),
+    totalBytes, conditionalBytes, unknownBytes, certainBytes, contentHash,
     coverage, uncertainties: [...uncertainties].sort(), exclusions: [...exclusions].sort(), sources,
     budget: { mode, maxBytes, exceeded, blocking: mode === "block" && maxBytes !== undefined && certainBytes > maxBytes },
   };
@@ -292,11 +343,14 @@ export async function measureInstructionHealth(options: InstructionHealthOptions
 
 export function formatInstructionHealth(report: InstructionHealthReport): string {
   const budget = report.budget;
-  const verdict = budget.blocking ? "BLOCK" : budget.exceeded || report.coverage === "uncertain" ? "WARN" : "PASS";
+  const verdict = budget.blocking ? "BLOCK" : budget.exceeded || report.coverage === "uncertain" || report.diagnostics.findings.length > 0 || report.quality?.warning ? "WARN" : "PASS";
   const lines = [`Instructions: ${report.totalBytes} physical UTF-8 bytes; ${report.certainBytes} certain loaded bytes; ${report.conditionalBytes} conditional bytes; ${report.unknownBytes} unknown bytes; ${report.coverage}; ${verdict}; budget ${budget.mode}${budget.maxBytes === undefined ? "" : ` ${budget.maxBytes} bytes`}; hash ${report.contentHash}`];
   for (const source of report.sources) lines.push(`  ${source.bytes} bytes ${source.path} [${source.source}; ${source.loading}] occurrence ${source.occurrence}`);
   for (const item of report.uncertainties) lines.push(`  Uncertain: ${item}`);
   for (const item of report.exclusions) lines.push(`  Excluded: ${item}`);
+  for (const finding of report.diagnostics.findings) lines.push(`  Warning (${finding.code}): ${finding.detail}`);
+  for (const item of report.diagnostics.unchecked) lines.push(`  Unchecked: ${item}`);
+  if (report.quality) lines.push(`  External quality: ${report.quality.status}${report.quality.warning ? `; ${report.quality.warning}` : ""}`);
   return lines.join("\n");
 }
 
@@ -320,4 +374,50 @@ function effectiveClaudeText(content: string, rule: boolean): string {
   text = text.replace(/^\s*(```|~~~)[^\n]*\n[\s\S]*?^\s*\1[^\n]*$/gmu, (fence) => `\u0000${fences.push(fence) - 1}\u0000`);
   text = text.replace(/^[ \t]*<!--[\s\S]*?-->[ \t]*(?:\r?\n|$)/gmu, "");
   return text.replace(/\u0000(\d+)\u0000/gu, (_, index: string) => fences[Number(index)]!);
+}
+
+async function instructionSkillInventory(options: InstructionHealthOptions, home: string | undefined, projectRoots: string[], codexHome: string | undefined): Promise<{ skills: Set<string>; complete: boolean }> {
+  const roots = new Set<string>(); const skills = new Set<string>();
+  const mapping = options.adapter.targets.skills?.[options.installationType];
+  if (mapping?.enabled) roots.add(join(options.targetRoot, mapping.dest));
+  const localMapping = options.adapter.targets.skills?.local;
+  if (localMapping?.enabled) for (const root of projectRoots) roots.add(join(root, localMapping.dest));
+  const userMapping = options.adapter.targets.skills?.user;
+  if (home && userMapping?.enabled) roots.add(join(home, userMapping.dest));
+  let complete = options.transport.kind !== "ssh" && Boolean(mapping?.enabled || userMapping?.enabled) && (options.installationType === "user" || Boolean(home));
+  // Distributed system skills are a read-only scope, separate from user artifact installs.
+  if (options.adapter.name === "codex" && codexHome) {
+    const system = join(codexHome, "skills/.system");
+    try { if (await options.transport.pathExists(system)) roots.add(system); else complete = false; }
+    catch { complete = false; }
+  } else complete = false;
+  if (codexHome) {
+    try { if (await options.transport.pathExists(join(codexHome, "plugins"))) complete = false; }
+    catch { complete = false; }
+  }
+  if (options.operations?.some((op) => op.artifactType === "plugins" && op.action !== "remove")) complete = false;
+  const namesByRoot = new Map<string, Set<string>>();
+  for (const root of roots) {
+    const names = new Set<string>(); namesByRoot.set(root, names);
+    try {
+      if (!await options.transport.pathExists(root)) continue;
+      for (const name of (await options.transport.listDir(root)).sort()) {
+        if (await options.transport.pathExists(join(root, name, "SKILL.md"))) names.add(name);
+      }
+    } catch { complete = false; }
+  }
+  for (const op of options.operations ?? []) {
+    if (op.artifactType !== "skills") continue;
+    const names = namesByRoot.get(dirname(op.destPath)) ?? new Set<string>();
+    namesByRoot.set(dirname(op.destPath), names);
+    if (["create", "update"].includes(op.action)) names.add(op.installName ?? op.destPath.slice(dirname(op.destPath).length + 1));
+    if (op.action === "remove") names.delete(op.installName ?? op.destPath.slice(dirname(op.destPath).length + 1));
+  }
+  for (const names of namesByRoot.values()) for (const name of names) skills.add(name);
+  return { skills, complete };
+}
+
+export function instructionQualityContext(report: InstructionHealthReport, targetFingerprint: string): InstructionQualityContext {
+  return { adapter: report.runtime, installationType: report.installationType, targetFingerprint,
+    contentHash: report.contentHash, complete: report.coverage === "complete" };
 }

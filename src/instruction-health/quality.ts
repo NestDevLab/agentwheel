@@ -1,3 +1,4 @@
+import { declareMutationPath } from "../mutation/declarations.js";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { z } from "zod";
@@ -30,11 +31,11 @@ export interface InstructionQualityContext {
   complete: boolean;
 }
 
-export interface InstructionQualityReport {
-  status: "missing" | "invalid" | "wrong-target" | "incomplete" | "changed" | "stale" | "needs-work" | "current";
-  warning?: string;
-  receipt?: InstructionQualityReceipt;
-}
+export const instructionQualityReportSchema = z.object({
+  status: z.enum(["missing", "invalid", "wrong-target", "incomplete", "changed", "stale", "needs-work", "current"]),
+  warning: z.string().optional(), receipt: instructionQualityReceiptSchema.optional(),
+});
+export type InstructionQualityReport = z.infer<typeof instructionQualityReportSchema>;
 
 function identityMatches(receipt: InstructionQualityReceipt, context: InstructionQualityContext): boolean {
   return receipt.adapter === context.adapter
@@ -43,11 +44,13 @@ function identityMatches(receipt: InstructionQualityReceipt, context: Instructio
 }
 
 /** Stable partition; arbitrary adapter/type strings cannot escape the state directory. */
-export function instructionQualityReceiptPath(stateRoot: string, context: InstructionQualityContext): string {
-  const partition = createHash("sha256").update(JSON.stringify([
+export function instructionQualityPartitionKey(context: InstructionQualityContext): string {
+  return createHash("sha256").update(JSON.stringify([
     context.adapter, context.installationType, context.targetFingerprint,
   ])).digest("hex");
-  return join(stateRoot, "instruction-quality", `${partition}.json`);
+}
+export function instructionQualityReceiptPath(stateRoot: string, context: InstructionQualityContext): string {
+  return join(stateRoot, "instruction-quality", `${instructionQualityPartitionKey(context)}.json`);
 }
 
 export function evaluateInstructionQuality(
@@ -118,6 +121,8 @@ export async function storeInstructionQuality(
     throw new Error(report.warning ?? "Instruction quality receipt cannot be stored.");
   }
   const path = instructionQualityReceiptPath(stateRoot, context);
-  await transport.writeJsonAtomic(path, report.receipt);
+  if (transport.kind === "local-run-as" || !transport.instructionHealthState) throw new Error("Private instruction state writes are unsupported by this target transport.");
+  declareMutationPath(path);
+  await transport.instructionHealthState.write(stateRoot, "instruction-quality", instructionQualityPartitionKey(context), report.receipt);
   return { path, report };
 }

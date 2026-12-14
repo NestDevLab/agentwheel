@@ -1,3 +1,4 @@
+import { parse as parseYaml } from "yaml";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile, realpath } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
@@ -10,12 +11,12 @@ export const instructionRemediationPolicySchema = z.object({
   sources: z.array(z.object({
     id: z.string().min(1),
     repository: z.string().min(1),
-    root: z.string().min(1),
+    root: z.string().min(1).refine(isAbsolute, "Source roots must be absolute owning repository paths."),
     path: z.string().min(1),
     authoredBy: z.enum(["human", "machine"]).default("human"),
     expectedHash: sha256,
     transformation: z.literal("normalize-crlf"),
-  }).strict()).default([]),
+  }).strict()).default([]).refine((sources) => new Set(sources.map((source) => source.id)).size === sources.length, "Source ids must be unique.").refine((sources) => new Set(sources.map((source) => resolve(source.root, source.path))).size === sources.length, "Source mappings must name distinct files."),
   executor: z.object({
     command: z.array(z.string().min(1)).min(1),
     timeoutMs: z.number().int().positive().max(300_000).default(30_000),
@@ -92,6 +93,15 @@ function assertCorrelated(result: InstructionRemediationResult, record: Instruct
   ]) if (actual !== expected) throw new Error("Source PR executor returned an uncorrelated result.");
 }
 
+export function validateInstructionRemediationRecord(input: unknown, proposal: InstructionRemediationProposal): InstructionRemediationRecord {
+  const previous = instructionRemediationRecordSchema.parse(input);
+  for (const property of ["sourceId", "repository", "path", "transformation", "beforeHash", "afterHash"] as const) {
+    if (previous.proposal[property] !== proposal[property]) throw new Error("Stored remediation intent belongs to a different source proposal.");
+  }
+  if (previous.result) assertCorrelated(previous.result, previous);
+  return previous;
+}
+
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 
 async function sourceContent(source: InstructionRemediationSource): Promise<string> {
@@ -117,14 +127,24 @@ export async function proposeInstructionRemediation(
   if (!source || JSON.stringify(source) !== JSON.stringify(sourceInput)) throw new Error("Remediation source is not declared by this policy.");
   const text = await sourceContent(source);
   const after = text.replace(/\r\n/gu, "\n");
+  let sourceAuthorship: "human" | "machine" | "unknown" = "unknown";
+  const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/u.exec(text);
+  if (frontmatter) {
+    try {
+      const metadata = parseYaml(frontmatter[1]!);
+      if (metadata?.authoredBy === "human" || metadata?.authoredBy === "machine") sourceAuthorship = metadata.authoredBy;
+    } catch { /* Unverified source authorship remains proposal-only. */ }
+  }
+  if (source.authoredBy === "human") sourceAuthorship = "human";
   const disposition = after === text ? "unchanged" : policy.mode === "warn" ? "warning"
-    : policy.mode === "automatic" && source.authoredBy === "machine" && policy.executor ? "automatic" : "proposal";
+    : policy.mode === "automatic" && sourceAuthorship === "machine" && policy.executor ? "automatic" : "proposal";
   return {
     sourceId: source.id, repository: source.repository, path: source.path,
     transformation: source.transformation, beforeHash: source.expectedHash, afterHash: hash(after),
     beforeBytes: Buffer.byteLength(text), afterBytes: Buffer.byteLength(after), disposition,
     reason: disposition === "unchanged" ? "Source already uses LF line endings."
-      : source.authoredBy === "human" ? "Human-authored sources allow proposals only."
+      : sourceAuthorship === "human" ? "Human-authored sources allow proposals only."
+      : sourceAuthorship === "unknown" ? "Source authorship is unverified; proposal only."
       : disposition === "automatic" ? "Eligible deterministic source transformation through a pull request."
       : policy.mode === "automatic" && !policy.executor ? "No source PR executor is configured; proposal only."
       : "Normalize CRLF to LF in the owning source through a pull request.",
@@ -136,6 +156,7 @@ export async function executeInstructionRemediation(
   policyInput: InstructionRemediationPolicy,
   sourceInput: InstructionRemediationSource,
   journal: InstructionRemediationJournal,
+  options: { beforeDispatch?: () => Promise<void> } = {},
 ): Promise<InstructionRemediationRecord> {
   const policy = instructionRemediationPolicySchema.parse(policyInput);
   const source = policy.sources.find(candidate => candidate.id === sourceInput.id);
@@ -145,17 +166,14 @@ export async function executeInstructionRemediation(
   const key = hash(JSON.stringify([source.repository, source.id, source.path, proposal.beforeHash, proposal.afterHash]));
   const record: InstructionRemediationRecord = { schemaVersion: 1, operationId: randomUUID(), status: "pending", proposal };
   const claim = await journal.claim(key, record);
-  const previous = instructionRemediationRecordSchema.parse(claim.record);
-  for (const property of ["sourceId", "repository", "path", "transformation", "beforeHash", "afterHash"] as const) {
-    if (previous.proposal[property] !== proposal[property]) throw new Error("Stored remediation intent belongs to a different source proposal.");
-  }
-  if (previous.result) assertCorrelated(previous.result, previous);
+  const previous = validateInstructionRemediationRecord(claim.record, proposal);
   // A prior invocation might have created a PR. Reconcile it externally using its ID.
   if (!claim.claimed) return previous;
   if (previous.operationId !== record.operationId || previous.status !== "pending") throw new Error("Journal claim did not preserve the pending operation.");
   let dispatched = false;
   try {
     const text = await sourceContent(source); // Revalidate after durable intent, immediately before dispatch.
+    await options.beforeDispatch?.();
     dispatched = true;
     const response = await runProcess(policy.executor.command[0]!, policy.executor.command.slice(1), {
       cwd: source.root,
@@ -171,7 +189,7 @@ export async function executeInstructionRemediation(
     return completed;
   } catch {
     const unknown: InstructionRemediationRecord = { ...record, status: dispatched ? "delivery-unknown" : "not-dispatched" };
-    await journal.write(key, unknown);
+    try { await journal.write(key, unknown); } catch { /* Durable pending intent remains reserved; reconcile by operationId. */ }
     return unknown;
   }
 }

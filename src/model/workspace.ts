@@ -1,3 +1,5 @@
+import { remoteLinkPolicySchema } from "../instruction-health/diagnostics.js";
+import { instructionRemediationPolicySchema } from "../instruction-health/remediation.js";
 import { workspaceStorageRoot } from "./maintenance-storage.js";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -217,7 +219,11 @@ export const instructionBudgetSchema = z.object({
 });
 export const instructionHealthPolicySchema = z.object({
   runtimes: z.record(z.string().min(1), instructionBudgetSchema).default({}),
+  diagnostics: z.object({ remoteLinks: remoteLinkPolicySchema.optional() }).strict().optional(),
+  quality: z.object({ maxAgeDays: z.number().int().positive().default(30) }).strict().optional(),
+  remediation: instructionRemediationPolicySchema.optional(),
 }).strict();
+export type InstructionHealthPolicy = z.infer<typeof instructionHealthPolicySchema>;
 export type InstructionBudget = z.infer<typeof instructionBudgetSchema>;
 
 const workspaceConfigBaseSchema = z.object({
@@ -451,7 +457,7 @@ export function mergeWorkspaceConfig(global: WorkspaceConfig, project: Workspace
     agents: project.agents,
     ...(exports ? { exports } : {}),
     ...(supportsFleetConfig(project) ? { fleetId: project.fleetId, fleets: project.fleets } : {}),
-    ...(project.schemaVersion === 4 ? { mutationPolicy: project.mutationPolicy, instructionHealth: { runtimes: { ...(global.schemaVersion === 4 ? global.instructionHealth?.runtimes : {}), ...project.instructionHealth?.runtimes } } } : {}),
+    ...(project.schemaVersion === 4 ? { mutationPolicy: project.mutationPolicy, instructionHealth: { ...(global.schemaVersion === 4 ? global.instructionHealth : {}), ...project.instructionHealth, runtimes: { ...(global.schemaVersion === 4 ? global.instructionHealth?.runtimes : {}), ...project.instructionHealth?.runtimes } } } : {}),
   });
 }
 

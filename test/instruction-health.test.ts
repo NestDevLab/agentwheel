@@ -17,7 +17,7 @@ afterEach(async () => { await Promise.all(dirs.splice(0).map((dir) => rm(dir, { 
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), "instruction-health-")); dirs.push(root);
   const home = join(root, "home"); const project = join(root, "project");
-  await mkdir(join(home, ".codex"), { recursive: true }); await mkdir(project);
+  await mkdir(join(home, ".codex/skills/.system"), { recursive: true }); await mkdir(project);
   return { root, home, project, transport: { ...localTransport, kind: "local" as const, homeRoot: home } };
 }
 function operation(destPath: string, sourcePath: string, action: "create" | "update" | "remove" = "update"): InstallOperation {
@@ -190,6 +190,47 @@ describe("instruction health", () => {
     expect(report.sources.some((source) => source.path.endsWith("n3.md"))).toBe(true);
     expect(report.sources.some((source) => source.path.endsWith("n4.md"))).toBe(false);
     expect(report.uncertainties.join(" ")).toContain("4 hops"); expect(report.budget.blocking).toBe(false);
+  });
+
+  it("diagnoses composed duplicates and both user and project skill references without extra fragment reads", async () => {
+    const f = await fixture();
+    const paragraph = "Use the documented review procedure before publishing any source changes.";
+    const fragment = (name: string) => `<!-- BEGIN openpack:include fragments/${name} sha256:${"a".repeat(64)} -->\n${paragraph}\n<!-- END openpack:include fragments/${name} -->\n`;
+    await writeFile(join(f.project, "AGENTS.md"), fragment("first") + fragment("second") + "\n[missing](./missing.md)\nUse skill `project-skill` and skill `user-skill` and skill `absent-skill`.\n");
+    for (const [root, name] of [[f.project, "project-skill"], [f.home, "user-skill"]]) {
+      await mkdir(join(root!, ".agents/skills", name!), { recursive: true });
+      await writeFile(join(root!, ".agents/skills", name!, "SKILL.md"), "# Available");
+    }
+    const captured: string[] = [];
+    const report = await measureInstructionHealth({ adapter: codexAdapter, installationType: "local", targetRoot: f.project, transport: f.transport, onText: (input) => captured.push(input.id) });
+    expect(report.diagnostics.findings.filter((finding) => finding.code === "duplicate-text")).toHaveLength(1);
+    expect(report.diagnostics.findings.filter((finding) => finding.code === "missing-reference")).toHaveLength(1);
+    expect(report.diagnostics.findings.filter((finding) => finding.code === "missing-skill").map((finding) => finding.detail)).toEqual([expect.stringContaining("absent-skill")]);
+    expect(captured.some((id) => id.endsWith("fragments/first"))).toBe(true);
+    expect(report.sources.every((source) => source.path === join(f.project, "AGENTS.md"))).toBe(true);
+  });
+  it("checks Codex project read limits independently of large user instructions", async () => {
+    const f = await fixture();
+    await writeFile(join(f.home, ".codex/AGENTS.md"), "user".repeat(10000));
+    await writeFile(join(f.project, "AGENTS.md"), "project");
+    const report = await measureInstructionHealth({ adapter: codexAdapter, installationType: "local", targetRoot: f.project, transport: f.transport });
+    expect(report.coverage).toBe("complete");
+    expect(report.runtimeReadLimit?.measuredBytes).toBe(7);
+    expect(report.diagnostics.findings.some((finding) => finding.code === "runtime-read-limit")).toBe(false);
+  });
+
+  it("includes ancestor skills and reports incomplete distributed scopes conservatively", async () => {
+    const f = await fixture(); await mkdir(join(f.root, ".git"));
+    await mkdir(join(f.root, ".agents/skills/ancestor-skill"), { recursive: true });
+    await writeFile(join(f.root, ".agents/skills/ancestor-skill/SKILL.md"), "# Ancestor");
+    await writeFile(join(f.project, "AGENTS.md"), "Use skill `ancestor-skill` and skill `missing-skill`.\n");
+    const options = { adapter: codexAdapter, installationType: "local", targetRoot: f.project, transport: f.transport };
+    const complete = await measureInstructionHealth(options);
+    expect(complete.diagnostics.findings.filter((finding) => finding.code === "missing-skill").map((finding) => finding.detail)).toEqual([expect.stringContaining("missing-skill")]);
+    await rm(join(f.home, ".codex/skills/.system"), { recursive: true });
+    const incomplete = await measureInstructionHealth(options);
+    expect(incomplete.diagnostics.findings.some((finding) => finding.code === "missing-skill")).toBe(false);
+    expect(incomplete.diagnostics.unchecked.join(" ")).toContain("Skill availability is incomplete");
   });
 
 });

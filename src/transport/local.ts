@@ -1,3 +1,4 @@
+import { localInstructionHealthStateStorage } from "./instruction-state.js";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { lstat, mkdir, open, realpath, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
@@ -61,6 +62,7 @@ async function writePrivateJsonAtomic(path: string, data: unknown): Promise<void
 }
 
 export const localTransport: TargetTransport = {
+  instructionHealthState: localInstructionHealthStateStorage,
   kind: "local",
   description: "local filesystem",
   pathExists,

@@ -2,7 +2,7 @@ import { createSourcePlan } from "../src/lifecycle/source-plan.js";
 import { afterEach, describe, expect, it } from "vitest";
 import { mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, parse } from "node:path";
 import { measureInstructionHealth } from "../src/instruction-health/index.js";
 import { codexAdapter } from "../src/adapters/codex.js";
 import { claudeAdapter } from "../src/adapters/claude.js";
@@ -248,6 +248,23 @@ describe("instruction health", () => {
     const report = await measureInstructionHealth({ adapter: claudeAdapter, installationType: "local", targetRoot: f.project, transport: f.transport, policy: { mode: "block", maxBytes: 200 } });
     expect(report.unknownBytes).toBe(140); expect(report.certainBytes).toBeLessThan(200); expect(report.budget.blocking).toBe(false);
     expect(report.uncertainties.join(" ")).toContain("multiplicity is not verified");
+  });
+
+  it("does not load Claude memory from the filesystem root above the selected context", async () => {
+    const f = await fixture();
+    const rootFile = join(parse(f.project).root, "CLAUDE.md");
+    const contents = new Map([[rootFile, "x".repeat(4096)], [join(f.project, "CLAUDE.md"), "safe"]]);
+    const reads: string[] = [];
+    const transport = { ...f.transport,
+      pathExists: async (path: string) => contents.has(path),
+      readFile: async (path: string) => { reads.push(path); return contents.get(path)!; },
+      listDir: async () => [],
+    };
+    const report = await measureInstructionHealth({ adapter: claudeAdapter, installationType: "local",
+      targetRoot: f.project, transport, policy: { mode: "block", maxBytes: 8 } });
+    expect(report.totalBytes).toBe(4);
+    expect(report.budget.blocking).toBe(false);
+    expect(reads).not.toContain(rootFile);
   });
 
   it("forwards configured quality policy through the single-source lifecycle entry point", async () => {

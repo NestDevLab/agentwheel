@@ -227,8 +227,11 @@ export async function measureInstructionHealth(options: InstructionHealthOptions
     exclusions.add("Codex command policy rules, skills and conditional descendant instructions.");
   } else if (adapter.name === "claude") {
     roots.clear();
+    // Claude excludes the filesystem root when discovering parent memory files.
+    const claudeAncestors = ancestors.filter(dir => dir !== dirname(dir) || dir === resolve(targetRoot));
+    nativeProjectRoots = claudeAncestors;
     if (home) { roots.add(join(home, ".claude/CLAUDE.md")); ruleDirs.add(join(home, ".claude/rules")); }
-    for (const dir of ancestors) {
+    for (const dir of claudeAncestors) {
       for (const name of ["CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md"]) roots.add(join(dir, name));
       ruleDirs.add(join(dir, ".claude/rules"));
     }
@@ -236,7 +239,7 @@ export async function measureInstructionHealth(options: InstructionHealthOptions
       const path = join(targetRoot, instructionMapping.dest); roots.add(path); unknownPaths.add(path);
       uncertainties.add("Nonstandard Claude instruction destination; native loading is unknown.");
     }
-    for (const settingsPath of [home && join(home, ".claude/settings.json"), ...ancestors.flatMap((dir) => [join(dir, ".claude/settings.json"), join(dir, ".claude/settings.local.json")])].filter((path): path is string => Boolean(path))) {
+    for (const settingsPath of [home && join(home, ".claude/settings.json"), ...claudeAncestors.flatMap((dir) => [join(dir, ".claude/settings.json"), join(dir, ".claude/settings.local.json")])].filter((path): path is string => Boolean(path))) {
       const content = await textAt(settingsPath);
       if (!content) continue;
       try {

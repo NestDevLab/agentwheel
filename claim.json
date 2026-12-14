@@ -1,0 +1,11 @@
+{
+  "changed_refs": [
+    "refs/heads/pr/instruction-health"
+  ],
+  "claimed_at": "2026-12-14T10:31:21+00:00",
+  "coordination_id": "default",
+  "operation_token": "be081ffa-a349-4deb-a5f2-6900e3341ca7",
+  "publication_scope": "stack:instruction-health",
+  "source_ref": "refs/heads/pr/instruction-health",
+  "syncwheel_version": "0.53.22"
+}

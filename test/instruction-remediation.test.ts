@@ -1,16 +1,21 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   executeInstructionRemediation, instructionRemediationPolicySchema, proposeInstructionRemediation,
   type InstructionRemediationJournal, type InstructionRemediationRecord,
 } from "../src/instruction-health/remediation.js";
 
 const digest = (text: string) => createHash("sha256").update(text).digest("hex");
+const temporaryRoots: string[] = [];
+afterEach(async () => {
+  for (const root of temporaryRoots.splice(0)) await rm(root, { recursive: true, force: true });
+});
 async function fixture(authoredBy: "human" | "machine" = "machine") {
   const root = await mkdtemp(join(tmpdir(), "instruction-remediation-"));
+  temporaryRoots.push(root);
   await writeFile(join(root, "instructions.md"), "# Instructions\r\nText.\r\n");
   const policy = instructionRemediationPolicySchema.parse({ mode: "automatic", sources: [{
     id: "root", repository: "example/instructions", root, path: "instructions.md", authoredBy,

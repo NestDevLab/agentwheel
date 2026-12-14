@@ -10,6 +10,7 @@ if (( $# )); then
     die 'Usage: bootstrap.sh [--profile NAME INSTALLER SHA256]'
   [[ -f $3 && ! -L $3 ]] || die 'Expected a local profile installer'
 fi
+[[ $HOME == /* ]] || die 'Expected an absolute home directory'
 root="$HOME/.local/share/agentwheel-cli"
 bin="$HOME/.local/bin"
 for dir in "$HOME/.local" "$HOME/.local/share" "$root" "$bin"; do
@@ -48,5 +49,8 @@ else
 fi
 if [[ ! -L $link ]]; then ln -sT "$entry" "$link"; fi
 [[ $(readlink "$link") == "$entry" ]] || die 'Unexpected CLI link'
+[[ -f $entry && -x $entry ]] || die 'Installed CLI is not executable'
+installed_version=$("$entry" --version) || die 'Installed CLI smoke failed'
+[[ $installed_version == "$version" ]] || die 'Installed CLI version mismatch'
 export PATH="$bin:$PATH"
-if (( $# )); then bash "$stage/profile" "$2"; else agentwheel --version; fi
+if (( $# )); then bash "$stage/profile" "$2"; else echo "$installed_version"; fi

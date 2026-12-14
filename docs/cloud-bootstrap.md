@@ -16,7 +16,9 @@ The npm tarball is pinned by SHA-512. npm resolves its transitive dependencies
 with lifecycle scripts disabled. This is not a hermetic dependency lock.
 An existing unrelated executable blocks installation. Each bootstrap requires network access to rebuild
 from the verified tarball. Before reusing an existing linked CLI, compare the
-entire tree including link targets with that fresh build. An orphan directory,
+entire tree including link targets with that fresh build. Both standalone and
+profile installs require an executable file at the verified absolute path.
+Run its version check directly before dispatching a profile. An orphan directory,
 changed dependency or content mismatch requires a clean environment. Routine
 profile reconciliation uses the enrolled tools and does not rerun bootstrap. Include ~/.local/bin in PATH for subsequent shells.
 Change versions by publishing a new setup on a clean environment snapshot.

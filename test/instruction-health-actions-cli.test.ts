@@ -134,6 +134,51 @@ describe("instruction health doctor actions", () => {
     await expect(stat(f.env.AGENTWHEEL_MUTATION_STATE_ROOT)).rejects.toThrow();
   });
 
+  it("audits workspace receipts for external fleet targets without writing their runtime state", async () => {
+    const f = await fixture(); const external = join(f.root, "external"); await mkdir(external, { mode: 0o700 });
+    await writeFile(join(external, "AGENTS.md"), "External baseline.\n");
+    await mkdir(join(f.source, "skills/example"), { recursive: true, mode: 0o700 });
+    await writeFile(join(f.source, "skills/example/SKILL.md"), "---\nname: example\ndescription: Example.\n---\n# Example\n");
+    await writeFile(join(f.source, "openpack.json"), JSON.stringify({ schemaVersion: 2, name: "example-pack", version: "1.0.0", provides: [{ type: "skills", path: "skills" }] }));
+    f.config.fleetId = "example";
+    f.config.packages = [{ name: "example-pack", source: f.source, driver: "local", mode: "pinned", adapter: "codex" }];
+    f.config.agents = { runtime: { adapter: "codex", installationType: "local", root: external }, other: { adapter: "codex", installationType: "local", root: f.source } };
+    f.config.instructionHealth = { quality: { storage: "workspace" } };
+    f.config.mutationPolicy = { reason: "optional", journal: "required", revisioning: { mode: "commit-after-verify", reasonInCommit: "full", provider: { kind: "git", protocolVersion: 1 } } };
+    await mkdir(join(f.home, ".agentwheel"), { mode: 0o700 });
+    await writeFile(join(f.home, ".agentwheel/config.json"), JSON.stringify({ schemaVersion: 4, fleets: { example: { root: f.project, requiredPackages: ["example-pack"] } } }));
+    await f.save(); await exec("git", ["init", "-q", f.project]); await exec("git", ["-C", f.project, "add", "."]);
+    await exec("git", ["-C", f.project, "-c", "user.name=Example", "-c", "user.email=example@example.com", "commit", "-qm", "Initial fixture"]);
+    await exec("git", ["-C", f.project, "config", "user.name", "Example"]); await exec("git", ["-C", f.project, "config", "user.email", "example@example.com"]);
+    const run = async (command: string, agent = "runtime", args: string[] = []) => {
+      const invocation = exec(process.execPath, [cli, "--no-update-check", command, "--fleet", "example", "--agent", agent, "--json", ...args], { cwd: f.project, env: f.env });
+      try { return await invocation; } catch (error) {
+        // An uninitialized status retains its existing nonzero exit; its report is still inspectable.
+        if (command === "status" && (error as { stdout?: string }).stdout?.trim().startsWith("{")) return error as unknown as { stdout: string; stderr: string };
+        throw error;
+      }
+    };
+    const initial = JSON.parse((await run("doctor")).stdout);
+    const receipt = { ...initial.receiptTemplate, reviewer: "Example reviewer" };
+    const input = join(f.root, "receipt.json"); await writeFile(input, JSON.stringify(receipt));
+    const runtimeBefore = await fileBytes(external), before = (await exec("git", ["-C", f.project, "rev-parse", "HEAD"])).stdout;
+    expect(JSON.parse((await run("doctor", "runtime", ["--quality-receipt", input])).stdout).importedQuality.status).toBe("current");
+    expect((await exec("git", ["-C", f.project, "rev-parse", "HEAD"])).stdout).toBe(before);
+    expect(JSON.parse((await run("doctor", "runtime", ["--quality-receipt", input, "--apply"])).stdout).importedQuality.status).toBe("current");
+    expect((await exec("git", ["-C", f.project, "rev-parse", "HEAD"])).stdout).not.toBe(before);
+    expect((await exec("git", ["-C", f.project, "ls-files", ".agentwheel/instruction-quality"])).stdout.trim()).not.toBe("");
+    expect((await exec("git", ["-C", f.project, "status", "--porcelain"])).stdout.trim()).toBe("");
+    expect(await fileBytes(external)).toEqual(runtimeBefore);
+    expect(JSON.parse((await run("doctor")).stdout).instructionHealth.quality).toMatchObject({ status: "current", receipt });
+    expect(JSON.parse((await run("status")).stdout).targets[0].instructionHealth.quality).toMatchObject({ status: "current", receipt });
+    expect(JSON.parse((await run("doctor", "other")).stdout).instructionHealth.quality.status).toBe("missing");
+    expect(await readdir(join(f.project, ".agentwheel/instruction-quality"))).toHaveLength(1);
+    await expect(run("doctor", "other", ["--quality-receipt", input, "--apply"])).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("different runtime context") });
+    // Remediation still targets external state even when quality is workspace-local.
+    await expect(run("doctor", "runtime", ["--remediate", "--apply"])).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("outside its owning Git repository") });
+    expect(await fileBytes(external)).toEqual(runtimeBefore);
+  });
+
   it("audits and commits same-repository private quality evidence with the Git provider", async () => {
     const f = await fixture();
     f.config.mutationPolicy = { reason: "optional", journal: "required", revisioning: { mode: "commit-after-verify", reasonInCommit: "full", provider: { kind: "git", protocolVersion: 1 } } };

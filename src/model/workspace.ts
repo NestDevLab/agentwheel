@@ -1,3 +1,4 @@
+import { instructionQualityPolicySchema } from "../instruction-health/quality.js";
 import { remoteLinkPolicySchema } from "../instruction-health/diagnostics.js";
 import { instructionRemediationPolicySchema } from "../instruction-health/remediation.js";
 import { workspaceStorageRoot } from "./maintenance-storage.js";
@@ -236,7 +237,7 @@ export const instructionBudgetSchema = z.object({
 export const instructionHealthPolicySchema = z.object({
   runtimes: z.record(z.string().min(1), instructionBudgetSchema).default({}),
   diagnostics: z.object({ remoteLinks: remoteLinkPolicySchema.optional() }).strict().optional(),
-  quality: z.object({ maxAgeDays: z.number().int().positive().default(30) }).strict().optional(),
+  quality: instructionQualityPolicySchema.optional(),
   remediation: instructionRemediationPolicySchema.optional(),
 }).strict();
 export type InstructionHealthPolicy = z.infer<typeof instructionHealthPolicySchema>;

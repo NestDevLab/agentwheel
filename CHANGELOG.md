@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.27.0
+
+- Measure always-loaded instruction UTF-8 bytes, source attribution and content hashes in plan, install, status and doctor, with explicit conditional and incomplete coverage.
+- Add opt-in per-runtime warning and blocking budgets, including separate thresholds while preserving existing `maxBytes` configurations. Refuse certain blocking-threshold excesses before installation writes.
+- Diagnose repeated instruction text, explicit skill references, native read limits and file references without treating slash commands, placeholders or ambiguous relative paths as certainly missing. Remote link checks require an explicit host allowlist.
+- Preview and explicitly import external quality receipts bound to the runtime and instruction hash. Missing, stale, changed or incomplete assessments remain warnings.
+- Optionally retain quality receipts in their owning workspace, with audited imports and consistent plan/status/doctor reads, without writing to an external runtime home.
+- Propose source-only instruction remediations and support eligible machine-authored source PR executors with private, atomic intent records. Human-authored or unverified sources remain proposal-only; installed instruction copies are protected.
+- Keep read-only doctor measurements available when legacy management state is inconsistent, without repairing that state or asserting unverified ownership. Preserve healthy status with default-disabled budgets.
+- Recognize closed-unapplied mutation receipts and allow profile-lock finalization after unrelated package pins while retaining revision and recovery guards.
+
 ## 0.26.0
 
 - Retire obsolete keys from merged JSON settings with an `unset` list of dotted paths in the OpenPack manifest.

@@ -83,3 +83,19 @@ semantics and non-blocking upgrades. External agents perform semantic assessment
 the existing receipt contract. A documented monthly/content-change dispatch proposal
 provides an owner, input identity, deduplication and completion evidence; it creates no
 scheduler or model call inside Agentwheel.
+
+## Workspace-owned assessment receipts
+
+Periodic review must not require writing outside the governing repository merely
+because a runtime lives elsewhere. Add an opt-in quality receipt storage selector:
+the existing target storage remains the default; workspace storage keeps the same
+runtime fingerprint and content hash in the owning workspace's private receipt
+namespace. All readers and explicit imports must resolve the same location.
+
+Workspace evidence uses the caller's local filesystem, even when instruction inputs
+were observed through a target transport. It remains subject to ordinary mutation
+reason, audit and revision requirements. This does not authorize remote/run-as target
+writes, change remediation journals, repair legacy state or establish completeness.
+An explicitly selected, fully observed review context is still required for a current
+receipt. Tests must prove source-owned import/readback, target isolation, unchanged
+default refusal and no writes to the installed runtime.

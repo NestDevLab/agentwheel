@@ -180,6 +180,9 @@ export async function createSourcePlan(options: SourcePlanOptions): Promise<Sour
     forceConflict: options.forceConflict,
     replaceConflict: options.replaceConflict,
     warn: options.warn,
+    targetFingerprint,
+    instructionQuality: healthConfig.schemaVersion === 4 ? healthConfig.instructionHealth?.quality : undefined,
+    instructionRemoteLinks: healthConfig.schemaVersion === 4 ? healthConfig.instructionHealth?.diagnostics?.remoteLinks : undefined,
     instructionBudget: healthConfig.schemaVersion === 4 ? healthConfig.instructionHealth?.runtimes[options.adapter.name] : undefined,
     suppressAdapterTargetWarnings: true,
   });

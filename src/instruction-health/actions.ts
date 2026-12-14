@@ -1,6 +1,9 @@
+import type { MutationPolicy } from "../model/mutation.js";
+import { workspaceStorageRoot } from "../model/maintenance-storage.js";
+import { discoverGitRepository } from "../mutation/repository.js";
 import { createHash } from "node:crypto";
 import { realpath } from "node:fs/promises";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { declareMutationPath } from "../mutation/declarations.js";
 import { runProcess } from "../mutation/process.js";
 import { instructionStateDigest, instructionStatePath } from "../transport/instruction-state.js";
@@ -80,4 +83,20 @@ export async function readInstructionRemediationRecord(transport: TargetTranspor
   if (!await transport.pathExists(path)) return undefined;
   const record = validateInstructionRemediationRecord(JSON.parse(await transport.readFile(path)), proposal);
   return record.status === "pending" ? { ...record, status: "delivery-unknown" as const } : record;
+}
+
+/** The current revision protocol can audit only local instruction state owned by its Git root. */
+export async function assertInstructionHealthStateAuditScope(workspaceRoot: string, stateRoot: string,
+  transport: TargetTransport, policy: MutationPolicy | undefined): Promise<void> {
+  if (policy?.revisioning.mode !== "commit-after-verify") return;
+  if (transport.kind !== "local") throw new Error("Doctor --apply cannot audit remote instruction state with commit-after-verify.");
+  const owner = await discoverGitRepository(workspaceStorageRoot(workspaceRoot));
+  if (!owner) throw new Error("Doctor --apply requires an owning Git repository under commit-after-verify.");
+  const ownerRoot = await realpath(owner.root);
+  const exists = await transport.pathExists(stateRoot);
+  const physical = exists ? await realpath(stateRoot) : join(await realpath(dirname(stateRoot)), basename(stateRoot));
+  const within = relative(ownerRoot, physical);
+  if (within === ".." || within.startsWith(`..${sep}`) || isAbsolute(within)) throw new Error("Doctor --apply cannot audit instruction state outside its owning Git repository with commit-after-verify.");
+  const targetOwner = await discoverGitRepository(exists ? physical : dirname(physical));
+  if (!targetOwner || await realpath(targetOwner.root) !== ownerRoot) throw new Error("Doctor --apply cannot audit instruction state in another owning Git repository with commit-after-verify.");
 }

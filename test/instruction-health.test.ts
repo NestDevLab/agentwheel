@@ -1,3 +1,4 @@
+import { createSourcePlan } from "../src/lifecycle/source-plan.js";
 import { afterEach, describe, expect, it } from "vitest";
 import { mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -69,6 +70,7 @@ describe("instruction health", () => {
     await writeFile(join(f.project, "shared.md"), "hello\n@./CLAUDE.md\n");
     const report = await measureInstructionHealth({ adapter: claudeAdapter, installationType: "local", targetRoot: f.project, transport: f.transport, policy: { mode: "block", maxBytes: 1 } });
     expect(report.sources.filter((s) => s.path.endsWith("shared.md"))).toHaveLength(2);
+    expect(report.sources.filter((s) => s.path.endsWith("shared.md") && s.loading === "unknown")).toHaveLength(1);
     expect(report.coverage).toBe("uncertain");
     expect(report.uncertainties.join(" ")).toContain("cycle");
     expect(report.uncertainties.join(" ")).toContain("Missing native import");
@@ -231,6 +233,32 @@ describe("instruction health", () => {
     const incomplete = await measureInstructionHealth(options);
     expect(incomplete.diagnostics.findings.some((finding) => finding.code === "missing-skill")).toBe(false);
     expect(incomplete.diagnostics.unchecked.join(" ")).toContain("Skill availability is incomplete");
+  });
+
+  it("marks user-only project scope incomplete while retaining a certain global lower bound", async () => {
+    const f = await fixture(); await writeFile(join(f.home, ".codex/AGENTS.md"), "global baseline");
+    const report = await measureInstructionHealth({ adapter: codexAdapter, installationType: "user", targetRoot: f.home, transport: f.transport, targetFingerprint: "a".repeat(64), policy: { mode: "block", maxBytes: 1 } });
+    expect(report.coverage).toBe("uncertain"); expect(report.uncertainties.join(" ")).toContain("Project working-directory scope");
+    expect(report.targetFingerprint).toBe("a".repeat(64));
+    expect(report.certainBytes).toBe(Buffer.byteLength("global baseline")); expect(report.budget.blocking).toBe(true);
+  });
+  it("does not block based on unproven repeated native import multiplicity", async () => {
+    const f = await fixture(); await writeFile(join(f.project, "CLAUDE.md"), "@./shared.md\n@./shared.md\n");
+    await writeFile(join(f.project, "shared.md"), "shared policy ".repeat(10));
+    const report = await measureInstructionHealth({ adapter: claudeAdapter, installationType: "local", targetRoot: f.project, transport: f.transport, policy: { mode: "block", maxBytes: 200 } });
+    expect(report.unknownBytes).toBe(140); expect(report.certainBytes).toBeLessThan(200); expect(report.budget.blocking).toBe(false);
+    expect(report.uncertainties.join(" ")).toContain("multiplicity is not verified");
+  });
+
+  it("forwards configured quality policy through the single-source lifecycle entry point", async () => {
+    const f = await fixture(); const source = join(f.root, "source"); await mkdir(source);
+    await writeFile(join(source, "instructions.md"), "Source instructions.");
+    await writeFile(join(source, "openpack.json"), JSON.stringify({ schemaVersion: 2, name: "example-instructions", version: "1.0.0", provides: [{ type: "instructions", path: "instructions.md" }] }));
+    await mkdir(join(f.project, ".agentwheel"));
+    await writeFile(join(f.project, ".agentwheel/config.json"), JSON.stringify({ schemaVersion: 4, instructionHealth: { quality: { maxAgeDays: 30 } } }));
+    const result = await createSourcePlan({ source, targetRoot: f.project, workspaceRoot: f.project, adapter: codexAdapter, transport: f.transport, installationType: "local" });
+    try { expect(result.plan.instructionHealth?.quality).toMatchObject({ status: "incomplete" }); }
+    finally { await rm(result.bundle.root, { recursive: true, force: true }); }
   });
 
 });

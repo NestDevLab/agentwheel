@@ -1,7 +1,7 @@
 import { instructionQualityContext } from "../instruction-health/index.js";
 import { evaluateInstructionQuality, instructionQualityReceiptPath, storeInstructionQuality } from "../instruction-health/quality.js";
 import { proposeInstructionRemediation, executeInstructionRemediation } from "../instruction-health/remediation.js";
-import { assertInstructionSourceMapping, instructionRemediationJournal, instructionRemediationIntentPath, readInstructionRemediationRecord } from "../instruction-health/actions.js";
+import { assertInstructionSourceMapping, assertInstructionHealthStateAuditScope, instructionRemediationJournal, instructionRemediationIntentPath, readInstructionRemediationRecord } from "../instruction-health/actions.js";
 import { measureInstructionHealth, refreshInstructionHealth, formatInstructionHealth } from "../instruction-health/index.js";
 import { runProcess } from "../mutation/process.js";
 import { codexResolutionPath, reconcileCodexConcurrency, recoverCodexConcurrency } from "../adapters/codex-user-config.js";
@@ -5181,11 +5181,12 @@ async function printDoctor(
   const targetMapping = targetMappingForArtifact(adapter, "skills", installationType);
   const state = await resolveCliTargetState(target, { ...options, installationType });
   const manifest = state.manifest;
+  const transport = transportForTarget(target);
   const requestedSkills = doctorSkillRequests(target, options);
   const skills = [];
   for (const request of targetMapping?.enabled ? requestedSkills : []) {
     const skillPath = join(state.installRoot, targetMapping!.dest, request.name);
-    const exists = await pathExists(skillPath);
+    const exists = await transport.pathExists(skillPath);
     const manifestEntry = manifest?.entries.find((entry) => {
       if (entry.artifactType !== "skills") return false;
       const legacyInstallName = "installName" in entry && typeof entry.installName === "string" ? entry.installName : undefined;
@@ -5213,13 +5214,12 @@ async function printDoctor(
 
   const healthConfig = await readMergedWorkspaceConfig(target.workspaceRoot);
   const instructionHealth = await measureInstructionHealth({ adapter, installationType,
-    targetRoot: state.installRoot, transport: transportForTarget(target),
+    targetRoot: state.installRoot, transport,
     targetFingerprint: state.targetFingerprint, quality: healthConfig.schemaVersion === 4 ? healthConfig.instructionHealth?.quality : undefined,
     remoteLinks: healthConfig.schemaVersion === 4 ? healthConfig.instructionHealth?.diagnostics?.remoteLinks : undefined,
     policy: healthConfig.schemaVersion === 4 ? healthConfig.instructionHealth?.runtimes[adapter.name] : undefined });
   const qualityContext = instructionQualityContext(instructionHealth, state.targetFingerprint);
   const stateRoot = join(state.installRoot, ".agentwheel");
-  const transport = transportForTarget(target);
   const policy = healthConfig.schemaVersion === 4 ? healthConfig.instructionHealth : undefined;
   let importedQuality;
   if (options.qualityReceipt) {
@@ -5919,6 +5919,8 @@ async function governedCommandContext(command: Command, options: GlobalMutationO
     const state = await resolveCliTargetState(target, normalized);
     const config = await readMergedWorkspaceConfig(target.workspaceRoot);
     const policy = config.schemaVersion === 4 ? config.instructionHealth : undefined;
+    await assertInstructionHealthStateAuditScope(target.workspaceRoot, join(state.installRoot, ".agentwheel"),
+      transportForTarget(target), await mutationPolicyForWorkspace(target.workspaceRoot));
     const health = await measureInstructionHealth({ adapter: state.adapter, installationType: state.installationType,
       targetRoot: state.installRoot, transport: transportForTarget(target), policy: policy?.runtimes[state.adapter.name] });
     if (doctorOptions.qualityReceipt) {

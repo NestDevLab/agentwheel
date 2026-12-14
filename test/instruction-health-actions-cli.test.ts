@@ -16,16 +16,17 @@ afterEach(async () => { await Promise.all(temporary.splice(0).map((path) => rm(p
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), "instruction-actions-cli-")); temporary.push(root);
   const project = join(root, "project"), home = join(root, "home"), source = join(root, "source");
-  for (const dir of [project, home, source]) await mkdir(dir);
-  await mkdir(join(project, ".agentwheel"));
+  for (const dir of [project, home, source]) await mkdir(dir, { mode: 0o700 });
+  await mkdir(join(project, ".agentwheel"), { mode: 0o700 });
   await writeFile(join(project, "AGENTS.md"), "Runtime policy.\n");
   const config = { schemaVersion: 4, packages: [] } as Record<string, unknown>;
   const save = () => writeFile(join(project, ".agentwheel/config.json"), JSON.stringify(config));
   await save();
+  const env: NodeJS.ProcessEnv & { AGENTWHEEL_MUTATION_STATE_ROOT: string } = { ...process.env, HOME: home, AGENTWHEEL_TEST_HOME: home, CODEX_HOME: "", AGENTWHEEL_MUTATION_STATE_ROOT: join(root, "mutations") };
   const run = async (args: string[]) => exec(process.execPath, [cli, "--no-update-check", "doctor", "--adapter", "codex", "--installation-type", "local", "--target-root", project, "--json", ...args], {
-    env: { ...process.env, HOME: home, AGENTWHEEL_TEST_HOME: home, CODEX_HOME: "" }, maxBuffer: 8 * 1024 * 1024,
+    env, maxBuffer: 8 * 1024 * 1024,
   });
-  return { root, project, home, source, config, save, run };
+  return { root, project, home, source, config, save, run, env };
 }
 async function remediationFixture(authorship = "machine") {
   const f = await fixture(); const content = `---\r\nauthoredBy: ${authorship}\r\n---\r\nSource policy.\r\n`;
@@ -118,4 +119,50 @@ describe("instruction health doctor actions", () => {
     expect(report.remediations[0]).toMatchObject({ status: "pending", reason: expect.stringContaining("Installed") });
     await expect(readFile(f.marker)).rejects.toThrow();
   });
+  it("refuses external target state before audit begins under commit-after-verify", async () => {
+    const f = await fixture(); const external = join(f.root, "external"); await mkdir(external, { mode: 0o700 });
+    await writeFile(join(external, "AGENTS.md"), "External baseline.");
+    f.config.agents = { runtime: { adapter: "codex", installationType: "local", root: external } };
+    f.config.mutationPolicy = { reason: "optional", journal: "required", revisioning: { mode: "commit-after-verify", reasonInCommit: "full", provider: { kind: "git", protocolVersion: 1 } } };
+    await f.save(); await exec("git", ["init", "-q", f.project]); await exec("git", ["-C", f.project, "add", "."]);
+    await exec("git", ["-C", f.project, "-c", "user.name=Example", "-c", "user.email=example@example.com", "commit", "-qm", "Initial fixture"]);
+    const run = (args: string[]) => exec(process.execPath, [cli, "--no-update-check", "doctor", "--local", "--agent", "runtime", "--json", ...args], { cwd: f.project, env: f.env });
+    const receipt = JSON.parse((await run([])).stdout).receiptTemplate; const input = join(f.root, "receipt.json"); await writeFile(input, JSON.stringify(receipt));
+    await expect(run(["--quality-receipt", input, "--apply"])).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("outside its owning Git repository") });
+    expect(await readdir(external)).toEqual(["AGENTS.md"]);
+    await expect(stat(f.env.AGENTWHEEL_MUTATION_STATE_ROOT)).rejects.toThrow();
+  });
+
+  it("audits and commits same-repository private quality evidence with the Git provider", async () => {
+    const f = await fixture();
+    f.config.mutationPolicy = { reason: "optional", journal: "required", revisioning: { mode: "commit-after-verify", reasonInCommit: "full", provider: { kind: "git", protocolVersion: 1 } } };
+    await f.save(); await exec("git", ["init", "-q", f.project]); await exec("git", ["-C", f.project, "add", "."]);
+    await exec("git", ["-C", f.project, "-c", "user.name=Example", "-c", "user.email=example@example.com", "commit", "-qm", "Initial fixture"]);
+    await exec("git", ["-C", f.project, "config", "user.name", "Example"]); await exec("git", ["-C", f.project, "config", "user.email", "example@example.com"]);
+    const receipt = JSON.parse((await f.run([])).stdout).receiptTemplate; const input = join(f.root, "receipt.json"); await writeFile(input, JSON.stringify(receipt));
+    const before = (await exec("git", ["-C", f.project, "rev-parse", "HEAD"])).stdout;
+    expect(JSON.parse((await f.run(["--quality-receipt", input, "--apply"])).stdout).importedQuality.status).toBe("current");
+    expect((await exec("git", ["-C", f.project, "rev-parse", "HEAD"])).stdout).not.toBe(before);
+    expect((await exec("git", ["-C", f.project, "ls-files", ".agentwheel/instruction-quality"])).stdout.trim()).not.toBe("");
+  });
+
+  it("observes remote companion skills through SSH instead of the host filesystem", async () => {
+    const f = await fixture(); const remote = join(f.root, "remote-files");
+    await mkdir(join(remote, ".agents/skills/agentwheel"), { recursive: true, mode: 0o700 });
+    await writeFile(join(remote, ".agents/skills/agentwheel/SKILL.md"), "# Remote companion");
+    await writeFile(join(remote, "AGENTS.md"), "Remote baseline.");
+    f.config.agents = { runtime: { adapter: "codex", installationType: "local", root: "/virtual/runtime", transport: "ssh", host: "fixture" } }; await f.save();
+    const bin = join(f.root, "bin"); await mkdir(bin, { mode: 0o700 });
+    await writeFile(join(bin, "ssh"), `#!/usr/bin/env node\nconst fs=require('node:fs'),{spawnSync}=require('node:child_process');const command=process.argv.at(-1).replaceAll('/virtual/runtime',${JSON.stringify(remote)});const result=spawnSync('/bin/sh',['-c',command],{input:''});process.stdout.write(result.stdout);process.stderr.write(result.stderr);process.exit(result.status??1);\n`, { mode: 0o700 });
+    const result = await exec(process.execPath, [cli, "--no-update-check", "doctor", "--local", "--agent", "runtime", "--json"], { cwd: f.project, env: { ...f.env, PATH: `${bin}:${f.env.PATH}` } });
+    const report = JSON.parse(result.stdout);
+    expect(report.skills.find((skill: { name: string }) => skill.name === "agentwheel")).toMatchObject({ present: true, status: "present-unmanaged", path: "/virtual/runtime/.agents/skills/agentwheel" });
+    f.config.mutationPolicy = { reason: "optional", journal: "required", revisioning: { mode: "commit-after-verify", reasonInCommit: "full", provider: { kind: "git", protocolVersion: 1 } } }; await f.save();
+    await exec("git", ["init", "-q", f.project]); await exec("git", ["-C", f.project, "add", "."]);
+    await exec("git", ["-C", f.project, "-c", "user.name=Example", "-c", "user.email=example@example.com", "commit", "-qm", "Initial fixture"]);
+    const input = join(f.root, "receipt.json"); await writeFile(input, JSON.stringify(report.receiptTemplate));
+    await expect(exec(process.execPath, [cli, "--no-update-check", "doctor", "--local", "--agent", "runtime", "--json", "--quality-receipt", input, "--apply"], { cwd: f.project, env: { ...f.env, PATH: `${bin}:${f.env.PATH}` } })).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("cannot audit remote instruction state") });
+    await expect(stat(f.env.AGENTWHEEL_MUTATION_STATE_ROOT)).rejects.toThrow();
+  });
+
 });

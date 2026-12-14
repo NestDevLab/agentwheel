@@ -17,6 +17,7 @@ export const instructionHealthReportSchema = z.object({
   diagnostics: instructionDiagnosticsSchema,
   quality: instructionQualityReportSchema.optional(),
   runtimeReadLimit: z.object({ label: z.string(), maxBytes: z.number(), measuredBytes: z.number(), certain: z.boolean() }).optional(),
+  targetFingerprint: z.string().optional(),
   runtime: z.string(), installationType: z.string(), targetRoot: z.string(),
   observation: z.enum(["candidate", "installed"]),
   totalBytes: z.number().int().nonnegative(), conditionalBytes: z.number().int().nonnegative(), unknownBytes: z.number().int().nonnegative(), certainBytes: z.number().int().nonnegative(), contentHash: z.string(),
@@ -55,6 +56,7 @@ export async function measureInstructionHealth(options: InstructionHealthOptions
   let codexHomeRoot: string | undefined;
   type Loading = "always" | "conditional" | "unknown";
   const loaded: [string, string, Loading][] = [];
+  const certainClaudePaths = new Set<string>();
   const conditionalPaths = new Set<string>();
   const unknownPaths = new Set<string>();
   const rulePaths = new Set<string>();
@@ -121,6 +123,14 @@ export async function measureInstructionHealth(options: InstructionHealthOptions
         }
       } catch { /* Candidate-only files do not exist yet. */ }
     }
+    if (adapter.name === "claude" && loading === "always") {
+      let identity = path;
+      if (transport.kind === "local") { try { identity = await realpath(path); } catch { /* Candidate-only destination. */ } }
+      if (certainClaudePaths.has(identity)) {
+        loading = "unknown";
+        uncertainties.add(`Repeated native import multiplicity is not verified: ${path}`);
+      } else certainClaudePaths.add(identity);
+    }
     const occurrence = loaded.length;
     loaded.push([path, content, loading]);
     attribute(path, content, occurrence, loading);
@@ -159,7 +169,8 @@ export async function measureInstructionHealth(options: InstructionHealthOptions
     let at = resolve(targetRoot);
     while (true) { ancestors.unshift(at); const parent = dirname(at); if (at === parent) break; at = parent; }
     if (!home) uncertainties.add("Target home is unknown; user instructions were not observed.");
-  } else if (installationType !== "user") uncertainties.add("Nonstandard installation type: native discovery scope is unknown.");
+  } else if (installationType === "user") uncertainties.add("Project working-directory scope is unavailable for this user installation; only the configured global baseline was observed.");
+  else uncertainties.add("Nonstandard installation type: native discovery scope is unknown.");
   let nativeProjectRoots = [...ancestors];
   const ruleDirs = new Set<string>();
   if (adapter.programmatic) uncertainties.add("Programmatic adapter may load additional instructions.");
@@ -332,6 +343,7 @@ export async function measureInstructionHealth(options: InstructionHealthOptions
     if (home && user?.enabled) protectedPaths.add(join(home, user.dest));
   }
   return {
+    targetFingerprint: options.targetFingerprint,
     protectedPaths: [...protectedPaths].sort(),
     diagnostics, quality, runtimeReadLimit,
     runtime: adapter.name, installationType, targetRoot, observation: operations ? "candidate" : "installed",

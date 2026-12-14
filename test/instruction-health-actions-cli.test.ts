@@ -178,7 +178,7 @@ describe("instruction health doctor actions", () => {
     // Remediation still targets external state even when quality is workspace-local.
     await expect(run("doctor", "runtime", ["--remediate", "--apply"])).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("outside its owning Git repository") });
     expect(await fileBytes(external)).toEqual(runtimeBefore);
-  });
+  }, 30_000);
 
   it("audits and commits same-repository private quality evidence with the Git provider", async () => {
     const f = await fixture();

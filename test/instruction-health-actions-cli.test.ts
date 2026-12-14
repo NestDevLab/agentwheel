@@ -1,18 +1,19 @@
-import { execFile } from "node:child_process";
+import { execFile } from "./helpers/child-process.js";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { stateKeyFor } from "../src/install/paths.js";
 import { promisify } from "node:util";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import { beforeAll } from "./helpers/process-scope.js";
 import { ensureCliBuild } from "./helpers/ensure-cli-build.js";
 
 const exec = promisify(execFile);
 const cli = join(process.cwd(), "dist/index.js");
 const temporary: string[] = [];
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
-beforeAll(async () => { await ensureCliBuild(cli); });
+beforeAll(async () => { await ensureCliBuild(cli); }, 90_000);
 afterEach(async () => { await Promise.all(temporary.splice(0).map((path) => rm(path, { recursive: true, force: true }))); });
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), "instruction-actions-cli-")); temporary.push(root);

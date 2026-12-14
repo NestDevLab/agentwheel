@@ -1,9 +1,10 @@
-import { execFile } from "node:child_process";
+import { execFile } from "./helpers/child-process.js";
 import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import { beforeAll } from "./helpers/process-scope.js";
 import { ensureCliBuild } from "./helpers/ensure-cli-build.js";
 import { readInstallManifest, writeInstallManifest } from "../src/install/manifest.js";
 import { installManifestPath } from "../src/install/paths.js";
@@ -13,7 +14,7 @@ import { workspaceOwnerForRoot } from "../src/lifecycle/ownership.js";
 const exec = promisify(execFile);
 const cli = join(process.cwd(), "dist/index.js");
 const roots: string[] = [];
-beforeAll(() => ensureCliBuild(cli));
+beforeAll(() => ensureCliBuild(cli), 90_000);
 afterEach(async () => { await Promise.all(roots.splice(0).map((p) => rm(p, { recursive: true, force: true }))); });
 
 describe("ownership handoff explicit source state", () => {

@@ -1,10 +1,12 @@
-import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { execFile, spawn } from "./helpers/child-process.js";
+import type { ChildProcess } from "node:child_process";
 import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { get } from "node:http";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { promisify } from "node:util";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { beforeAll } from "./helpers/process-scope.js";
 import { isLoopbackBind } from "../src/cli/serve.js";
 import { ensureCliBuild } from "./helpers/ensure-cli-build.js";
 
@@ -17,7 +19,7 @@ let cliHome: string;
 beforeAll(async () => {
   cliHome = await mkdtemp(join(tmpdir(), "agentwheel-serve-home-"));
   await ensureCliBuild(cli);
-});
+}, 90_000);
 
 afterEach(async () => {
   await Promise.all(servers.splice(0).map((server) => server.stop()));

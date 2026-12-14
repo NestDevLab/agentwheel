@@ -1,4 +1,4 @@
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -27,4 +27,23 @@ describe("CLI test build lock", () => {
     expect(owner.pid).toBe(process.pid);
     await release();
   });
+  it("removes a newly acquired lock if writing its owner fails", async () => {
+    const root = await mkdtemp(join(tmpdir(), "test-build-owner-failure-")); roots.push(root);
+    const lock = join(root, "build.lock");
+    await expect(acquireCliBuildLock(lock, 1_000, undefined, async () => { throw new Error("fixture owner write failed"); }))
+      .rejects.toThrow("fixture owner write failed");
+    await expect(stat(lock)).rejects.toMatchObject({ code: "ENOENT" });
+    await (await acquireCliBuildLock(lock))();
+  });
+  it("cancels lock waiting without deleting another live owner's lock", async () => {
+    const root = await mkdtemp(join(tmpdir(), "test-build-wait-abort-")); roots.push(root);
+    const lock = join(root, "build.lock"), release = await acquireCliBuildLock(lock);
+    const controller = new AbortController();
+    const waiting = acquireCliBuildLock(lock, 5_000, controller.signal);
+    controller.abort();
+    await expect(waiting).rejects.toMatchObject({ name: "AbortError" });
+    expect(JSON.parse(await readFile(join(lock, "owner.json"), "utf8")).pid).toBe(process.pid);
+    await release();
+  });
+
 });

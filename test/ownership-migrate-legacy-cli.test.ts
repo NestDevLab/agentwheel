@@ -1,9 +1,10 @@
-import { execFile } from "node:child_process";
+import { execFile } from "./helpers/child-process.js";
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { afterEach, beforeAll, expect, it } from "vitest";
+import { afterEach, expect, it } from "vitest";
+import { beforeAll } from "./helpers/process-scope.js";
 import { ensureCliBuild } from "./helpers/ensure-cli-build.js";
 const exec = promisify(execFile), cli = join(process.cwd(), "dist/index.js"), roots: string[] = [];
 beforeAll(() => ensureCliBuild(cli), 120_000);

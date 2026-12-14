@@ -1,9 +1,10 @@
-import { execFile } from "node:child_process";
+import { execFile } from "./helpers/child-process.js";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { beforeAll } from "./helpers/process-scope.js";
 import { ensureCliBuild } from "./helpers/ensure-cli-build.js";
 
 const execFileAsync = promisify(execFile);
@@ -18,7 +19,7 @@ const dependencyRoles = new Set(["root", "direct", "transitive", "fragment"]);
 beforeAll(async () => {
   cliHome = await mkdtemp(join(tmpdir(), "agentwheel-plan-json-home-"));
   await ensureCliBuild(cli);
-});
+}, 90_000);
 
 afterEach(async () => {
   await Promise.all(tempRoots.map((path) => rm(path, { recursive: true, force: true })));

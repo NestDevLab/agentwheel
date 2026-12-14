@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile } from "./helpers/child-process.js";
 import { createHash } from "node:crypto";
 import { chmod, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";

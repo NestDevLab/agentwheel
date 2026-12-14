@@ -1,9 +1,10 @@
-import { execFile } from "node:child_process";
+import { execFile } from "./helpers/child-process.js";
 import { chmod, mkdtemp, mkdir, readFile, readdir, readlink, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { beforeAll } from "./helpers/process-scope.js";
 import { ensureCliBuild } from "./helpers/ensure-cli-build.js";
 import { stateKeyFor } from "../src/install/paths.js";
 import { workspaceOwnerForRoot } from "../src/lifecycle/ownership.js";
@@ -19,7 +20,7 @@ let cliHome: string;
 beforeAll(async () => {
   cliHome = await mkdtemp(join(tmpdir(), "agentwheel-cli-home-"));
   await ensureCliBuild(cli);
-});
+}, 90_000);
 
 afterEach(async () => {
   await Promise.all(tempRoots.map((path) => rm(path, { recursive: true, force: true })));

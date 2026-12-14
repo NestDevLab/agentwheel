@@ -1,9 +1,10 @@
-import { execFile } from "node:child_process";
+import { createRequire } from "node:module";
+import { execFile } from "./helpers/child-process.js";
 import { promisify } from "node:util";
 import { createHash } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { commitManifestMetadataJournal, recoverPendingApply } from "../src/install/apply.js";
 import { readInstallManifest, withManifestRevision, writeInstallManifest } from "../src/install/manifest.js";
@@ -157,7 +158,7 @@ describe.skipIf(process.getuid?.() === 0)("confined run-as ownership metadata", 
     if (process.env.AGENTWHEEL_AUDIT_UMASK_CHILD !== mask) {
       // A separate forked Vitest process changes umask without mutating a worker thread's process state.
       const run = promisify(execFile);
-      await run(process.execPath, [resolve("node_modules/vitest/vitest.mjs"), "run", "test/run-as-metadata.test.ts",
+      await run(process.execPath, [join(dirname(createRequire(import.meta.url).resolve("vitest/package.json")), "vitest.mjs"), "run", "test/run-as-metadata.test.ts",
         "--pool=forks", "--maxWorkers=1", "-t", `creates private audit ancestors under inherited SGID with umask ${mask}`], {
         cwd: process.cwd(), env: { ...process.env, AGENTWHEEL_AUDIT_UMASK_CHILD: mask }, timeout: 100_000, maxBuffer: 1024 * 1024,
       });

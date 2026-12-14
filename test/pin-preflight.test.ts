@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile } from "./helpers/child-process.js";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";

@@ -1,0 +1,82 @@
+# Instruction health
+
+Instruction health accounts for the UTF-8 bytes in an effective runtime instruction
+context. It is separate from package integrity and installation drift. The design
+and delivery boundaries are in [the design note](design/instruction-health.md).
+
+## Measurement and local budgets
+
+Plan and install inspect candidate contents, including preserved unmanaged text.
+Status and doctor inspect installed contents. Source attribution partitions the
+loaded bytes: embedded OpenPack fragments are not added a second time as separate
+files. Native imports can add reads; conditional inputs and unknown runtime settings
+must be reported rather than silently treated as a complete observation.
+
+Existing workspaces do not acquire a blocking budget during an upgrade. Opt in using
+workspace schema v4. A recommended starting proposal is:
+
+```json
+{
+  "instructionHealth": {
+    "runtimes": {
+      "codex": { "mode": "warn", "maxBytes": 24576 },
+      "claude": { "mode": "warn", "maxBytes": 32768 }
+    }
+  }
+}
+```
+
+This is a workspace configuration fragment, not a complete workspace. `off` disables
+budget enforcement, `warn` reports excess, and `block` refuses a certain excess before
+installation writes. An incomplete observation cannot establish an estimated excess;
+its certain lower bound can still prove that a budget has already been exceeded.
+Review coverage and runtime settings before changing `warn` to `block`.
+
+The proposed 24 KiB Codex budget leaves room under its documented default 32 KiB
+**project** instruction budget. Global instructions and project instructions do not
+necessarily share a native cap. The proposed 32 KiB Claude budget is a local policy,
+not an asserted native read limit. Budgets measure instruction bytes, not model tokens.
+
+Native behavior references:
+
+- [Codex instruction discovery and configured project budget](https://learn.chatgpt.com/docs/agent-configuration/agents-md)
+- [Claude instruction files, imports and conditional rules](https://code.claude.com/docs/en/memory)
+
+## External quality assessments
+
+An external agent assesses compactness and correspondence with the actual system.
+Agentwheel performs no model calls. Assessment evidence contains the exact runtime,
+installation type, target fingerprint, complete-context content hash, reviewer, date,
+overall verdict, compactness verdict and system-accuracy verdict. It cannot contain
+executable instructions. A changed hash, stale date, incomplete context or negative
+assessment is a warning, never an installation blocker.
+
+Use a 30-day assessment age initially. A current receipt means that its declared
+assessment matches the observed content and date; Agentwheel cannot certify that an
+external review was correct or that the system has remained unchanged since review.
+
+## Source remediation contract
+
+Remediation modes are `warn`, `propose` and `automatic`. A source defaults to
+human-authored. Human-authored sources stay proposal-only even under automatic mode.
+Unknown ownership, unavailable source mappings or a missing executor cannot authorize
+an automatic edit. Runtime copies and staging caches are never remediation targets.
+
+The initial deterministic allowlist contains `normalize-crlf`: replace CRLF line
+endings with LF, with an exact before-content hash. This does not summarize, remove
+instructions or choose which repeated policy to keep. Such semantic edits remain
+proposals for a person or external agent to review.
+
+An automatic source PR executor receives a JSON request over standard input, through
+an explicit executable/argv configuration without a shell. It owns the governed source
+repository workflow and returns a correlated PR result: operation ID, repository,
+source ID/path, transformation, before/after hashes, resulting revision and HTTPS PR
+URL. Agentwheel stores intent before dispatch and validates the response. A PR receipt
+proves reported PR creation, not merge, installation or verified remote contents.
+
+The durable journal must claim intent atomically across processes. On pending or
+unknown delivery, reconcile the original operation ID before any retry; do not make
+a second PR merely because a process timed out. Failure before dispatch is recorded
+separately. Read-only inspection never invokes the executor.
+
+This proposal changes no installed configuration, runtime service, schedule or release.

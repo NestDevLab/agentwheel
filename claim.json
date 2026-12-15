@@ -2,10 +2,10 @@
   "changed_refs": [
     "refs/heads/pr/cloud-starter"
   ],
-  "claimed_at": "2026-12-14T14:56:42+00:00",
+  "claimed_at": "2026-12-15T08:31:22+00:00",
   "coordination_id": "default",
-  "operation_token": "68b0784d-f28e-4571-aab7-a5fa915590a0",
+  "operation_token": "e1dc74c6-42f1-408d-9aef-53299e131ad5",
   "publication_scope": "stack:cloud-starter",
   "source_ref": "refs/heads/pr/cloud-starter",
-  "syncwheel_version": "0.53.22"
+  "syncwheel_version": "0.53.26"
 }

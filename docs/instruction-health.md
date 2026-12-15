@@ -106,6 +106,33 @@ external review was correct or that the system has remained unchanged since revi
 Enable receipt checks explicitly with `instructionHealth.quality.maxAgeDays: 30`.
 An existing imported receipt is checked automatically even without that setting,
 using the default 30-day age.
+
+Receipts use target storage by default. To retain assessment evidence in the owning
+workspace instead, set `instructionHealth.quality.storage` to `workspace`:
+
+```json
+{ "instructionHealth": { "quality": { "maxAgeDays": 30, "storage": "workspace" } } }
+```
+
+Workspace storage uses the local owning workspace's `.agentwheel/instruction-quality`
+namespace. A verified independent maintenance storage binding is respected. It does
+not change the observed runtime, target fingerprint or content hash. Plan, install,
+status and doctor resolve the same receipt location. Changing storage does not move
+existing receipts automatically; preview and explicitly import matching evidence into
+the selected location. Unknown storage or an unavailable workspace is not an approval.
+
+An import into workspace storage follows the workspace's normal reason, journal and
+revision policy. This permits source-owned evidence when a runtime home is outside
+the repository; it never authorizes writes to that external home. Reading inputs over
+SSH or run-as remains distinct from reading locally owned evidence. Target storage
+and its transport restrictions remain unchanged. Remediation intent stays in target
+storage regardless of this quality-only setting.
+
+A current receipt still requires complete observation. A user-only target does not
+attest an unspecified project directory. For a known review working directory, use
+a separately named native local observation context with its own identity and state
+key. Import only the fingerprint/hash reported for that context. It does not certify
+other working directories or become an assessment of the user target by relabelling.
 Use the context identity and content hash reported by `doctor --json` when preparing
 the external assessment. Preview an import first; storing it is a separate explicit
 mutation:
@@ -191,7 +218,8 @@ they fail explicitly before an import or PR dispatch. The existing confined priv
 manifest/journal protocol is unchanged.
 Under `commit-after-verify`, doctor refuses remote or external target-state writes
 before mutation when they cannot be bound to the owning repository's revision.
-Same-repository local evidence remains supported. Read-only inspection and proposals
+Same-repository local evidence and explicitly selected workspace quality storage
+remain supported. Read-only inspection and proposals
 remain available; this feature does not create a distributed revision binding.
 
 This proposal changes no installed configuration, runtime service, schedule or release.

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { TargetTransport } from "../src/transport/types.js";
 import {
   evaluateInstructionQuality, instructionQualityReceiptPath,
-  readInstructionQuality, storeInstructionQuality,
+  readInstructionQuality, storeInstructionQuality, resolveInstructionQualityStorage, instructionQualityPolicySchema,
 } from "../src/instruction-health/quality.js";
 
 const now = new Date("2026-01-31T12:00:00Z");
@@ -18,6 +18,16 @@ const receipt = {
 };
 
 describe("external instruction quality receipts", () => {
+  it("defaults to target storage and requires an explicit owner for workspace storage", () => {
+    const remote = { kind: "ssh" } as TargetTransport;
+    expect(instructionQualityPolicySchema.parse({})).toEqual({ maxAgeDays: 30, storage: "target" });
+    expect(instructionQualityPolicySchema.safeParse({ storage: "other" }).success).toBe(false);
+    expect(resolveInstructionQualityStorage(remote, "/runtime")).toEqual({ transport: remote, stateRoot: "/runtime/.agentwheel" });
+    expect(() => resolveInstructionQualityStorage(remote, "/runtime", { storage: "workspace" })).toThrow(/owning workspace/);
+    const storage = resolveInstructionQualityStorage(remote, "/runtime", { storage: "workspace" }, "/workspace");
+    expect(storage.transport.kind).toBe("local"); expect(storage.stateRoot).toBe("/workspace/.agentwheel");
+  });
+
   it("binds a current assessment to the complete content and exact runtime identity", () => {
     expect(evaluateInstructionQuality(receipt, context, 30, now).status).toBe("current");
     expect(evaluateInstructionQuality(receipt, { ...context, contentHash: "c".repeat(64) }, 30, now).status).toBe("changed");

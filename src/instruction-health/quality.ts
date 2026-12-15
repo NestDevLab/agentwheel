@@ -1,8 +1,26 @@
+import { localTransport } from "../transport/local.js";
+import { workspaceStorageRoot } from "../model/maintenance-storage.js";
 import { declareMutationPath } from "../mutation/declarations.js";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { z } from "zod";
 import type { TargetTransport } from "../transport/types.js";
+
+export const instructionQualityPolicySchema = z.object({
+  maxAgeDays: z.number().int().positive().default(30),
+  storage: z.enum(["target", "workspace"]).default("target"),
+}).strict();
+export type InstructionQualityPolicy = z.infer<typeof instructionQualityPolicySchema>;
+
+/** Receipt storage is independent of the runtime identity and its observation transport. */
+export function resolveInstructionQualityStorage(targetTransport: TargetTransport, targetRoot: string,
+  policy?: { storage?: "target" | "workspace" }, workspaceRoot?: string): { transport: TargetTransport; stateRoot: string } {
+  if (policy?.storage === "workspace") {
+    if (!workspaceRoot) throw new Error("Workspace quality storage requires the owning workspace root.");
+    return { transport: localTransport, stateRoot: join(workspaceStorageRoot(workspaceRoot), ".agentwheel") };
+  }
+  return { transport: targetTransport, stateRoot: join(targetRoot, ".agentwheel") };
+}
 
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 
@@ -107,7 +125,7 @@ export async function readInstructionQuality(
   }
 }
 
-/** Call only inside a declared, explicit mutation. The target transport owns storage. */
+/** Call only inside a declared, explicit mutation. The selected storage transport owns the write. */
 export async function storeInstructionQuality(
   transport: TargetTransport,
   stateRoot: string,

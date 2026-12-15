@@ -1,3 +1,4 @@
+import { instructionQualityReceiptPath } from "../src/instruction-health/quality.js";
 import { createSourcePlan } from "../src/lifecycle/source-plan.js";
 import { afterEach, describe, expect, it } from "vitest";
 import { mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
@@ -95,6 +96,31 @@ describe("instruction health", () => {
     const custom = await measureInstructionHealth({ adapter: { name: "custom", targets: { instructions: { custom: { enabled: true, dest: "AGENTS.md" } } } }, installationType: "custom", targetRoot: "/remote/project", transport });
     expect(custom.totalBytes).toBe(6); expect(custom.coverage).toBe("uncertain");
   });
+  it("reads workspace evidence locally for a remote runtime, including candidate refreshes", async () => {
+    const f = await fixture(); const targetRoot = "/remote/project", fingerprint = "a".repeat(64);
+    const requested: string[] = [];
+    const transport = { ...localTransport, kind: "ssh" as const, homeRoot: undefined, description: "fixture",
+      pathExists: async (path: string) => { requested.push(path); return path === targetRoot + "/AGENTS.md"; },
+      readFile: async (path: string) => { requested.push(path); if (path !== targetRoot + "/AGENTS.md") throw new Error("missing"); return "Remote baseline."; },
+    };
+    const options = { adapter: codexAdapter, installationType: "local", targetRoot, transport,
+      workspaceRoot: f.project, targetFingerprint: fingerprint, quality: { storage: "workspace" as const, maxAgeDays: 30 } };
+    const initial = await measureInstructionHealth(options); expect(initial.quality?.status).toBe("missing");
+    const receipt = { schemaVersion: 1, adapter: "codex", installationType: "local", targetFingerprint: fingerprint,
+      contentHash: initial.contentHash, reviewer: "Example", assessedAt: new Date().toISOString(), verdict: "pass", compactness: "pass", systemAccuracy: "pass" };
+    const path = instructionQualityReceiptPath(join(f.project, ".agentwheel"), { ...receipt, complete: false });
+    await mkdir(join(f.project, ".agentwheel/instruction-quality"), { recursive: true }); await writeFile(path, JSON.stringify(receipt));
+    expect((await measureInstructionHealth(options)).quality).toMatchObject({ status: "incomplete", receipt });
+    const plan = await createCombinedInstallPlan([], codexAdapter, targetRoot, undefined, transport, { installationType: "local",
+      targetFingerprint: fingerprint, instructionQuality: options.quality, instructionWorkspaceRoot: f.project });
+    expect(plan.instructionHealth?.quality).toMatchObject({ status: "incomplete", receipt });
+    const { refreshInstructionHealth } = await import("../src/instruction-health/index.js");
+    await refreshInstructionHealth(plan, transport);
+    expect(plan.instructionHealth?.quality).toMatchObject({ status: "incomplete", receipt });
+    expect(requested.some((path) => path.includes("instruction-quality"))).toBe(false);
+    expect((await measureInstructionHealth({ ...options, targetFingerprint: "b".repeat(64) })).quality?.status).toBe("missing");
+  });
+
   it.each(["off", "warn", "block"] as const)("evaluates %s policy without making old workspaces blocking", async (mode) => {
     const f = await fixture(); await writeFile(join(f.project, "AGENTS.md"), "long instructions");
     const report = await measureInstructionHealth({ adapter: codexAdapter, installationType: "local", targetRoot: f.project, transport: f.transport, policy: { mode, maxBytes: 1 } });

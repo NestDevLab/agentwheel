@@ -70,6 +70,11 @@ agentwheel doctor --fleet example-fleet --agent example-codex --json
 ```
 
 Import is an evidence mutation and must follow the workspace's mutation policy.
+When the runtime home is external to the governing repository, the owner can explicitly
+select `instructionHealth.quality.storage: workspace` to audit and retain the evidence
+in that repository. This does not establish missing coverage or change the receipt's
+identity. Keep an existing receipt in its original scope unless a fresh matching import
+is approved; changing storage alone does not migrate evidence.
 The final readback must show the expected identity, hash, date and verdict. An
 incomplete, changed, stale or negative assessment only warns. Record any refused
 import with its owner and resume condition; never bypass a refused policy or repair

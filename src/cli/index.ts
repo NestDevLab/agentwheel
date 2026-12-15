@@ -1,5 +1,5 @@
 import { instructionQualityContext } from "../instruction-health/index.js";
-import { evaluateInstructionQuality, instructionQualityReceiptPath, storeInstructionQuality } from "../instruction-health/quality.js";
+import { evaluateInstructionQuality, resolveInstructionQualityStorage, instructionQualityReceiptPath, storeInstructionQuality } from "../instruction-health/quality.js";
 import { proposeInstructionRemediation, executeInstructionRemediation } from "../instruction-health/remediation.js";
 import { assertInstructionSourceMapping, assertInstructionHealthStateAuditScope, instructionRemediationJournal, instructionRemediationIntentPath, readInstructionRemediationRecord } from "../instruction-health/actions.js";
 import { measureInstructionHealth, refreshInstructionHealth, formatInstructionHealth } from "../instruction-health/index.js";
@@ -4651,7 +4651,7 @@ async function collectTargetStatus(target: RuntimeTarget, options: GraphCliOptio
   });
   const instructionHealth = await measureInstructionHealth({ adapter, installationType,
     targetRoot: state.installRoot, transport: transportForTarget(target),
-    targetFingerprint: state.targetFingerprint, quality: config.schemaVersion === 4 ? config.instructionHealth?.quality : undefined,
+    workspaceRoot: target.workspaceRoot, targetFingerprint: state.targetFingerprint, quality: config.schemaVersion === 4 ? config.instructionHealth?.quality : undefined,
     remoteLinks: config.schemaVersion === 4 ? config.instructionHealth?.diagnostics?.remoteLinks : undefined,
     policy: config.schemaVersion === 4 ? config.instructionHealth?.runtimes[adapter.name] : undefined });
   const health: StatusHealth[] = [];
@@ -5237,7 +5237,7 @@ async function printDoctor(
   const healthConfig = await readMergedWorkspaceConfig(target.workspaceRoot);
   const instructionHealth = await measureInstructionHealth({ adapter, installationType,
     targetRoot: state.installRoot, transport, stateUncertainties: stateWarnings,
-    targetFingerprint: state.targetFingerprint, quality: healthConfig.schemaVersion === 4 ? healthConfig.instructionHealth?.quality : undefined,
+    workspaceRoot: target.workspaceRoot, targetFingerprint: state.targetFingerprint, quality: healthConfig.schemaVersion === 4 ? healthConfig.instructionHealth?.quality : undefined,
     remoteLinks: healthConfig.schemaVersion === 4 ? healthConfig.instructionHealth?.diagnostics?.remoteLinks : undefined,
     policy: healthConfig.schemaVersion === 4 ? healthConfig.instructionHealth?.runtimes[adapter.name] : undefined });
   const qualityContext = instructionQualityContext(instructionHealth, state.targetFingerprint);
@@ -5248,7 +5248,8 @@ async function printDoctor(
     const input = JSON.parse(await readFile(resolve(options.qualityReceipt), "utf8"));
     importedQuality = evaluateInstructionQuality(input, qualityContext, policy?.quality?.maxAgeDays ?? 30);
     if (options.apply && !instructionHealth.budget.blocking) {
-      const stored = await storeInstructionQuality(transport, stateRoot, qualityContext, input, policy?.quality?.maxAgeDays ?? 30);
+      const storage = resolveInstructionQualityStorage(transport, state.installRoot, policy?.quality, target.workspaceRoot);
+      const stored = await storeInstructionQuality(storage.transport, storage.stateRoot, qualityContext, input, policy?.quality?.maxAgeDays ?? 30);
       importedQuality = stored.report;
       instructionHealth.quality = stored.report;
     }
@@ -5942,20 +5943,24 @@ async function governedCommandContext(command: Command, options: GlobalMutationO
     const state = await resolveCliTargetState(target, normalized);
     const config = await readMergedWorkspaceConfig(target.workspaceRoot);
     const policy = config.schemaVersion === 4 ? config.instructionHealth : undefined;
-    await assertInstructionHealthStateAuditScope(target.workspaceRoot, join(state.installRoot, ".agentwheel"),
-      transportForTarget(target), await mutationPolicyForWorkspace(target.workspaceRoot));
+    const qualityStorage = resolveInstructionQualityStorage(transportForTarget(target), state.installRoot, policy?.quality, target.workspaceRoot);
+    const mutationPolicy = await mutationPolicyForWorkspace(target.workspaceRoot);
+    if (doctorOptions.qualityReceipt) await assertInstructionHealthStateAuditScope(target.workspaceRoot, qualityStorage.stateRoot,
+      qualityStorage.transport, mutationPolicy);
+    if (doctorOptions.remediate) await assertInstructionHealthStateAuditScope(target.workspaceRoot, join(state.installRoot, ".agentwheel"),
+      transportForTarget(target), mutationPolicy);
     const health = await measureInstructionHealth({ adapter: state.adapter, installationType: state.installationType,
       targetRoot: state.installRoot, transport: transportForTarget(target), policy: policy?.runtimes[state.adapter.name] });
     if (doctorOptions.qualityReceipt) {
-      const targetTransport = transportForTarget(target);
-      if (targetTransport.kind === "local-run-as" || !targetTransport.instructionHealthState) throw new Error("Private instruction state writes are unsupported by this target transport.");
+      const receiptTransport = qualityStorage.transport;
+      if (receiptTransport.kind === "local-run-as" || !receiptTransport.instructionHealthState) throw new Error("Private instruction state writes are unsupported by this target transport.");
       const input = JSON.parse(await readFile(resolve(doctorOptions.qualityReceipt), "utf8"));
       const assessment = evaluateInstructionQuality(input, instructionQualityContext(health, state.targetFingerprint), policy?.quality?.maxAgeDays ?? 30);
       if (!assessment.receipt || ["invalid", "wrong-target", "changed"].includes(assessment.status)) throw new Error(assessment.warning ?? "Invalid external instruction assessment.");
     }
     const anticipatedPaths = [];
     const root = join(state.installRoot, ".agentwheel");
-    if (doctorOptions.qualityReceipt) anticipatedPaths.push(instructionQualityReceiptPath(root, instructionQualityContext(health, state.targetFingerprint)));
+    if (doctorOptions.qualityReceipt) anticipatedPaths.push(instructionQualityReceiptPath(qualityStorage.stateRoot, instructionQualityContext(health, state.targetFingerprint)));
     if (doctorOptions.remediate && policy?.remediation) for (const source of policy.remediation.sources) {
       try {
         const proposal = await proposeInstructionRemediation(policy.remediation, source);

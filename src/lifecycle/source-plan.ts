@@ -181,6 +181,7 @@ export async function createSourcePlan(options: SourcePlanOptions): Promise<Sour
     replaceConflict: options.replaceConflict,
     warn: options.warn,
     targetFingerprint,
+    instructionWorkspaceRoot: workspaceRoot,
     instructionQuality: healthConfig.schemaVersion === 4 ? healthConfig.instructionHealth?.quality : undefined,
     instructionRemoteLinks: healthConfig.schemaVersion === 4 ? healthConfig.instructionHealth?.diagnostics?.remoteLinks : undefined,
     instructionBudget: healthConfig.schemaVersion === 4 ? healthConfig.instructionHealth?.runtimes[options.adapter.name] : undefined,
@@ -399,6 +400,7 @@ async function resolveGraphSources<T>(
       : await createCombinedInstallPlan(desiredArtifacts, options.adapter, options.targetRoot, manifest, transport, {
           targetFingerprint,
           instructionRemoteLinks: workspaceConfig.schemaVersion === 4 ? workspaceConfig.instructionHealth?.diagnostics?.remoteLinks : undefined,
+          instructionWorkspaceRoot: workspaceRoot,
           instructionQuality: workspaceConfig.schemaVersion === 4 ? workspaceConfig.instructionHealth?.quality : undefined,
           instructionBudget: workspaceConfig.schemaVersion === 4 ? workspaceConfig.instructionHealth?.runtimes[options.adapter.name] : undefined,
           baseRevision: manifest?.revision ?? null,

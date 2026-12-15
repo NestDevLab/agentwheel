@@ -1,6 +1,6 @@
 {
   "changed_refs": {
-    "refs/heads/pr/cloud-starter": "9aefeb0d25fea3071369278224fc79bd13c872a4"
+    "refs/heads/pr/cloud-starter": "1059ef7ef771f13bb0950ea616def9f808bd9bb5"
   },
   "claims": {
     "refs/heads/branch/agentwheel-resolver-selection-refresh": "fd270efc931e8f3a41088e0642c7ad3a7b38ad31",
@@ -13,7 +13,7 @@
     "refs/heads/pr/adopt-legacy-managed-block-0212": "d40018b6c14655a8ef9e1aba26cae7483ce1dcb0",
     "refs/heads/pr/aw-ownership-adopt-legacy": "96791821bea1b8481437e3382fe1ea445801a181",
     "refs/heads/pr/cas-block-hash": "b593af0a768c954eb70208c2d1e280ad8d0bf1ed",
-    "refs/heads/pr/cloud-starter": "473be02c6b78a46c7887d040387c9ab5d049a866",
+    "refs/heads/pr/cloud-starter": "6aebd8d2d93b9c1541b9b4eb4f27a6de8c1c9ac3",
     "refs/heads/pr/declarative-json-unset": "36956b3e7e14dedd1b4560948772450775c50ca5",
     "refs/heads/pr/dogfood-profile-recovery": "bd98c5aa4f0ccd2d8bd5e3ed9efdccf44fd9e1ad",
     "refs/heads/pr/durable-legacy-retirement": "21d1b43bdbc77c94e205f35a66057b8037e90ab3",
@@ -82,7 +82,7 @@
     "refs/heads/syncwheel/draft/stable-legacy-state-recovery": "0e5e5ff28ff1e042e0d321d848abb7f7d11b2437"
   },
   "coordination_id": "default",
-  "created_at": "2026-12-14T14:56:42+00:00",
+  "created_at": "2026-12-15T08:31:22+00:00",
   "installation_id": "e83434d1-e09b-4dd1-8bdf-a5f7970573c6",
   "managed_refs": {
     "refs/heads/branch/agentwheel-resolver-selection-refresh": "4f526d30c8dd48349aaca007014b10080c21493c",
@@ -106,7 +106,7 @@
     "refs/heads/pr/amf-merge-adoption": "502b70a2f74d4318075228a47f432aede3166af1",
     "refs/heads/pr/aw-ownership-adopt-legacy": "6fd21adcb62da1c5e634e6b27f1c84735a284eac",
     "refs/heads/pr/cas-block-hash": "927605efd52123a314475814623fcc96ab67a9cb",
-    "refs/heads/pr/cloud-starter": "9aefeb0d25fea3071369278224fc79bd13c872a4",
+    "refs/heads/pr/cloud-starter": "1059ef7ef771f13bb0950ea616def9f808bd9bb5",
     "refs/heads/pr/declarative-json-unset": "7c06e8447fa92030e972739141db3cc13eae589c",
     "refs/heads/pr/dogfood-profile-recovery": "fc8de2d9f6a503c6c78cbbe74e94536ab0c1d620",
     "refs/heads/pr/durable-legacy-retirement": "930a61cb60dcd96549fcf3ec7612cca05651f371",
@@ -468,13 +468,13 @@
     "version": 2
   },
   "manifest_digest": "e759efab3dc654bd21c2556fd3ef08f67a42eda337137f7300e652bbdc5bf91f",
-  "operation_token": "68b0784d-f28e-4571-aab7-a5fa915590a0",
-  "parent_state": "9be65855aa5b22d23e44197c8ec554a13b5af6c8",
+  "operation_token": "e1dc74c6-42f1-408d-9aef-53299e131ad5",
+  "parent_state": "20fa206704a5d1df08e1f20ae59f61428f201ddb",
   "projection_status": "partial",
-  "publication_id": "5188a1e1-1200-49a2-8919-d9c43028aa23",
+  "publication_id": "ce9ee947-2364-4d94-ae1c-f31eadde44b5",
   "publication_scope": "stack:cloud-starter",
   "schema_version": 5,
-  "syncwheel_version": "0.53.22",
+  "syncwheel_version": "0.53.26",
   "tombstones": [
     {
       "branch": "pr/amf-merge-adoption",
